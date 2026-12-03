@@ -1,5 +1,7 @@
 # Nextube Open Firmware
 
+![Nextube running the open firmware with the NixieOY theme](docs/nextube.jpg)
+
 An open replacement firmware for the **Rotrics Nextube**, an ESP32 desk clock
 with six small IPS displays that imitate Nixie tubes.
 
@@ -23,6 +25,7 @@ It installs **next to** the stock firmware, so you can switch back (see
 - [Installation](#installation)
 - [First setup](#first-setup)
 - [Web UI](#web-ui)
+- [Clock face and fun panel](#clock-face-and-fun-panel)
 - [Touch pads, LEDs and night mode](#touch-pads-leds-and-night-mode)
 - [Temperature and humidity](#temperature-and-humidity)
 - [MQTT and Home Assistant](#mqtt-and-home-assistant)
@@ -47,6 +50,8 @@ are in [docs/hardware-and-stock-firmware.md](docs/hardware-and-stock-firmware.md
   resync. Time zones are POSIX TZ strings, so daylight saving time switches by
   itself. The RTC keeps UTC.
 - **All stock themes**, theme switching by touch, 12/24 h, brightness
+- **Two clock faces:** `HH MM SS`, or `HH : MM` with a blinking colon and a
+  sixth panel with little animations and friendly messages
 - **Web UI** with password, Wi-Fi setup through its own access point with a QR
   code on the displays (no app or desktop client needed)
 - **Touch pads:** theme, brightness, LEDs, displays off, setup Wi-Fi
@@ -54,7 +59,7 @@ are in [docs/hardware-and-stock-firmware.md](docs/hardware-and-stock-firmware.md
 - **Night mode:** dim or switch off displays and LEDs at night
 - **Temperature and humidity** with calibration, shown on the displays every
   few seconds if you want
-- **MQTT** with Home Assistant discovery
+- **MQTT** with Home Assistant discovery, including messages on the clock
 - **Custom themes** made in the browser, from a font or your own images
 - **Updates over Wi-Fi** (browser upload or PlatformIO) with automatic rollback
 - `http://nextube.local/` via mDNS
@@ -172,6 +177,7 @@ Open `http://nextube.local/`, user name `admin`.
 |---|---|
 | Status | time, NTP, Wi-Fi, firmware version and slot, uptime, sensor, MQTT |
 | Clock | theme, 12/24 h, brightness (live preview) |
+| Clock face | layout, colon, fun panel, own messages, special days, send a message |
 | Custom themes | editor with preview, list, use, delete |
 | LEDs | effect, colour per LED, brightness |
 | Temperature & humidity | current values, calibration, °C/°F, display interval |
@@ -181,6 +187,49 @@ Open `http://nextube.local/`, user name `admin`.
 | Wi-Fi | scan and connect |
 | Firmware update | upload a `firmware.bin` |
 | Device | admin password, restart |
+
+---
+
+## Clock face and fun panel
+
+**Layouts:** `HH MM SS` (six digits) or `HH : MM` + fun panel. The colon uses
+the theme's own images (`AMPM/colon.jpg` and the empty tube `AMPM/blank.jpg`,
+which every stock theme has) and can blink every second.
+
+**Fun panel.** The sixth panel shows a small animation and a short message
+that changes every few minutes (adjustable) and fits the time of day:
+
+| When | For example |
+|---|---|
+| Morning | steaming coffee cup "Good morning!", sun with sunglasses, rocket "Let's go!" |
+| Noon | glass of water with bubbles "Drink some water", "Lunch time!" |
+| During the day | winking smiley "Smile!", beating heart "You're awesome", cat "Meow!", star "Believe in yourself" |
+| Friday, weekend | "Almost weekend!", "Weekend!" |
+| Evening, night | "Time to relax", sleeping moon or cat with rising "Zzz" |
+| 11:11 and 22:22 | shooting star "Make a wish!" |
+| Holidays | Christmas tree with blinking lights (Dec 24–26), confetti (New Year's Eve, New Year's Day) |
+
+Settings:
+
+- **Colours:** *match the clock theme* (default) or *colourful*. Matching
+  takes the theme's empty tube as background and draws everything in shades of
+  the theme's main colour: orange glow for NixieOY, ink on paper for
+  RetroPaper, yellow for DotMatrixY. The colours are read from the theme's
+  images whenever the theme changes.
+- **Language** of the built-in messages: English or German.
+- **Own messages**, one per line; `|` forces a line break.
+- **Special days**, one per line as `MM-DD text` (e.g. `12-03 Happy
+  birthday, Anna!`): shown all day with a cake and a flickering candle.
+- **Sixth panel:** animation + message, message only, or off.
+
+**Messages.** Send a text from the web UI, `POST /api/message` or MQTT
+(`<base>/message/set`, a *Message* text entity in Home Assistant, e.g. for
+"Dinner is ready!" or "The washing machine is done"). It shows for 10 minutes
+with a ringing bell; the clock switches to `HH : MM` meanwhile.
+
+The built-in fonts only have ASCII characters, so German umlauts are drawn as
+the base letter plus two dots. Animations run at about 12 frames per second
+and pause while the panels are dark (night mode at 0 %, displays off).
 
 ---
 
@@ -257,6 +306,7 @@ discovery on, a device **Nextube** with these entities appears:
 | LEDs | light | on/off, colour (all six LEDs), brightness, effect `static`/`breath`/`rainbow` |
 | Display brightness | number | 1–100 |
 | Theme | select | all themes on the device |
+| Message | text | shown on the sixth panel for 10 minutes |
 | Displays | switch | panels on/off |
 | Night mode | switch | night mode enabled |
 | Wi-Fi signal | sensor (diagnostic) | dBm |
@@ -271,6 +321,7 @@ address):
 | `<base>/state` | JSON, on every change and every 60 s |
 | `<base>/leds/state` | JSON light state |
 | `<base>/{leds,brightness,theme,displays,night,restart}/set` | commands |
+| `<base>/message/set` | text for the fun panel, or `{"text": "…", "minutes": 10}`; empty clears |
 | `homeassistant/<component>/<id>/<object>/config` | discovery, retained; sent again when Home Assistant publishes `homeassistant/status = online` |
 
 ```sh
@@ -304,6 +355,9 @@ A theme is a folder `/images/themes/<name>/Numbers/` with `0.jpg` … `9.jpg`,
 The Nextube checks every upload (JPEG, baseline, exact size, max. 100 KB)
 before it replaces anything. Only themes made this way (marked by a file
 `.oss-theme`) can be changed or deleted; **the stock themes are read only.**
+Generated themes also get a colon and an empty tube (`AMPM/colon.jpg`,
+`AMPM/blank.jpg`) for the `HH : MM` layout; with own images the clock draws two
+grey dots instead.
 
 **Space is limited.** The stock themes use 6.5 of the 7.3 MB filesystem. About
 700 KB are free, 300 KB of which stay reserved for settings. A generated theme
@@ -413,18 +467,19 @@ JSON in and out (`Content-Type: application/json`), HTTP Basic auth with user
 
 | Method | Path | |
 |---|---|---|
-| GET | `/api/status` | time, Wi-Fi, setup network, version, slot, uptime, `climate` (corrected and raw values), `mqtt` (`connected`, `error`, `topic`) |
-| GET | `/api/settings` | `theme` (+ `themes`), `hour24`, `brightness`, `tz`, `tz_name`, `ntp`, `leds` (`mode`, `brightness`, `colors` as `#rrggbb`), `night` (`enabled`, `start`, `end` as `HH:MM`, `brightness`, `leds_off`), `climate` (`temp_offset`, `hum_offset`, `fahrenheit`, `show`, `every`, `duration`), `mqtt` (`enabled`, `host`, `port`, `user`, `password_set`, `base`, `discovery`) |
+| GET | `/api/status` | time, Wi-Fi, setup network, version, slot, uptime, `climate` (corrected and raw values), `mqtt` (`connected`, `error`, `topic`), `fun` (`text` on the panel now, `message`) |
+| GET | `/api/settings` | `theme` (+ `themes`), `hour24`, `brightness`, `tz`, `tz_name`, `ntp`, `leds` (`mode`, `brightness`, `colors` as `#rrggbb`), `night` (`enabled`, `start`, `end` as `HH:MM`, `brightness`, `leds_off`), `climate` (`temp_offset`, `hum_offset`, `fahrenheit`, `show`, `every`, `duration`), `layout` (`mode` `hhmmss`/`hhmm`, `colon_blink`, `panel6` `fun`/`text`/`off`, `colors` `theme`/`own`, `lang` `en`/`de`, `every` (minutes), `messages`, `dates`), `mqtt` (`enabled`, `host`, `port`, `user`, `password_set`, `base`, `discovery`) |
 | POST | `/api/settings` | any subset of the above (`mqtt.password` is write only); `"save": false` applies without saving. All or nothing: if any field is invalid, nothing changes. |
 | GET | `/api/wifi/scan` | `{"scanning":true}` while a scan runs, then `{"networks":[…]}` |
 | POST | `/api/wifi` | `{"ssid","password"}`: save and connect |
 | POST | `/api/password` | `{"password"}`: set or change the admin password (8–64 characters) |
 | POST | `/api/setup/finish` | close the setup network now |
 | POST | `/api/reboot` | restart |
+| POST | `/api/message` | `{"text","minutes"}`: show a message on the fun panel (default 10 min); empty text clears |
 | POST | `/api/update` | multipart upload of a `firmware.bin` |
 | GET | `/api/themes` | all themes (`custom` flag), current theme, filesystem `total`/`used` |
 | POST | `/api/themes/create` | `{"name"}`: new custom theme (letters, digits, `-`, `_`; max. 24) |
-| POST | `/api/themes/upload?name=&digit=` | multipart field `file`: one digit, 80×160 baseline JPEG, max. 100 KB |
+| POST | `/api/themes/upload?name=&digit=` | multipart field `file`: one image, 80×160 baseline JPEG, max. 100 KB; `digit` = `0`…`9`, `colon` or `blank` |
 | POST | `/api/themes/finish` | `{"name","use"}`: check that all ten digits exist, make the theme visible |
 | POST | `/api/themes/delete` | `{"name"}`: custom themes only |
 | GET | `/api/debug/touch` | raw touch readings, baselines, pressed state |
@@ -462,6 +517,7 @@ Normally everything is set in the web UI. Under the hood:
   "wifi": { "ssid": "…", "password": "…" },
   "leds": { "mode": "static", "brightness": 60, "colors": [[255, 80, 0], …] },
   "night": { "enabled": true, "start": "01:00", "end": "05:00", "brightness": 0, "leds_off": true },
+  "layout": { "mode": "hhmm", "colon_blink": true, "panel6": "fun", "colors": "theme", "lang": "de", "every": 5, "messages": "", "dates": "12-03 Happy birthday!" },
   "climate": { "temp_offset": -1.9, "hum_offset": -1.7, "fahrenheit": false, "show": true, "every": 60, "duration": 6 },
   "mqtt": { "enabled": true, "host": "homeassistant.local", "port": 1883, "user": "…", "password": "…", "base": "nextube", "discovery": true },
   "admin": { "salt": "…", "hash": "…" }
@@ -492,6 +548,7 @@ firmware/            PlatformIO project (Arduino-ESP32 2.0.x / ESP-IDF 4.4)
   src/net.cpp        Wi-Fi, setup network, captive portal, mDNS
   src/ota.cpp        ArduinoOTA and the trial/rollback logic
   src/settings.cpp   /config.json import, /oss/settings.json
+  src/funpanel.cpp   sixth panel: animations, messages, theme colours
   src/…              displays, touch, leds, power (night mode), climate, mqtt, themes
 tools/nextube_slot.py  flash a slot / select the boot slot without touching the rest
 docs/                hardware and stock firmware notes
@@ -535,6 +592,7 @@ when a tag `v*` is pushed, without `secrets.ini`. Don't publish a
 - [x] Temperature and humidity with calibration and display
 - [x] MQTT with Home Assistant discovery
 - [x] Custom themes in the browser
+- [x] `HH : MM` clock face with a fun panel and messages
 - [ ] Weather
 - [ ] Optional HTTPS
 
