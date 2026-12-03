@@ -1,0 +1,39 @@
+# --- Never publish these -------------------------------------------------
+# Full flash dumps contain Wi-Fi credentials and API keys in plain text
+# (config.json, NVS), plus the vendor's proprietary firmware and assets.
+backup/
+*.dump.bin
+*_full_*.bin
+
+# Vendor binaries (firmware, Windows/macOS clients) are proprietary.
+# Document where to get them instead of redistributing them.
+vendor/
+
+# Files extracted from a device's filesystem (vendor themes, audio, config)
+extracted/
+fs-dump/
+
+# Local secrets / overrides
+secrets.ini
+*.local.ini
+.env
+
+# --- Build output ------------------------------------------------------
+.pio/
+.pioenvs/
+.piolibdeps/
+.vscode/.browse.c_cpp.db*
+.vscode/c_cpp_properties.json
+.vscode/launch.json
+.vscode/ipch
+
+# --- Python ------------------------------------------------------------
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# --- Editors / OS ------------------------------------------------------
+.idea/
+*.swp
+.DS_Store
