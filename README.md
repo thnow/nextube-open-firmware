@@ -1,407 +1,186 @@
 # Nextube Open Firmware
 
-An open replacement firmware and documentation for the **Rotrics Nextube**, an
-ESP32-based desk clock with six small IPS displays that imitate Nixie tubes.
+An open replacement firmware for the **Rotrics Nextube**, an ESP32 desk clock
+with six small IPS displays that imitate Nixie tubes.
 
-Rotrics no longer actively maintains the device. The official desktop clients
-(Windows/macOS) are outdated, there is no Linux client, and the clock does not
-handle daylight saving time. This project documents what the stock
-firmware does, based on reverse engineering of firmware 1.2.1. It also provides
-a firmware that runs **side by side** with the stock one. You can switch back
-at any time.
+Rotrics no longer maintains the device. The desktop clients (Windows/macOS) are
+outdated, there is no Linux client, the HTTP API has no authentication, and the
+clock is one hour off after every daylight saving time change. This firmware
+fixes that and needs no desktop client: everything runs in the browser.
 
-> **Status: early, but working.** Clock with the stock themes, correct local
-> time with DST, a web UI with Wi-Fi setup, touch pads, LEDs, night mode and
-> OTA updates with rollback run on real hardware. No desktop client is needed.
-> This project is not affiliated with Rotrics. Use at your own risk. Make a full
-> flash backup first (see below).
+It installs **next to** the stock firmware, so you can switch back (see
+[Going back to the stock firmware](#going-back-to-the-stock-firmware)).
+
+> **Status:** in daily use on the author's device. All features below run on
+> real hardware. This project is not affiliated with Rotrics. Use at your own
+> risk, and make a full flash backup first.
 
 ---
 
 ## Contents
 
-- [Hardware](#hardware)
-- [Flash layout](#flash-layout)
-- [What is wrong with the stock firmware](#what-is-wrong-with-the-stock-firmware)
-- [Stock firmware internals](#stock-firmware-internals)
-- [Stock HTTP API](#stock-http-api)
-- [Back up your device first](#back-up-your-device-first)
-- [Building and flashing this firmware](#building-and-flashing-this-firmware)
-- [First setup and web UI](#first-setup-and-web-ui)
+- [Features](#features)
+- [Installation](#installation)
+- [First setup](#first-setup)
+- [Web UI](#web-ui)
 - [Touch pads, LEDs and night mode](#touch-pads-leds-and-night-mode)
 - [Temperature and humidity](#temperature-and-humidity)
 - [MQTT and Home Assistant](#mqtt-and-home-assistant)
 - [Custom themes](#custom-themes)
-- [Updates over Wi-Fi (OTA)](#updates-over-wi-fi-ota)
-- [Configuration](#configuration)
-- [Switching between stock and open firmware](#switching-between-stock-and-open-firmware)
+- [Updates](#updates)
+- [Going back to the stock firmware](#going-back-to-the-stock-firmware)
+- [Security](#security)
+- [HTTP API](#http-api)
+- [Configuration files](#configuration-files)
+- [Development](#development)
 - [Roadmap](#roadmap)
-- [How this was reverse engineered](#how-this-was-reverse-engineered)
 - [Legal](#legal)
 
----
-
-## Hardware
-
-| Part | Details |
-|---|---|
-| MCU | ESP32-D0WD-V3 (dual core, 240 MHz, Wi-Fi + BT), 40 MHz crystal |
-| Flash | 16 MB, DIO, 80 MHz |
-| USB | USB-C with a **CH340** USB-serial bridge (`1a86:7523`) |
-| Displays | 6 × ST7735 IPS, **80 × 160** px, portrait |
-| RTC | PCF8563 (I²C) |
-| Sensor | SHT30 temperature / humidity (I²C) |
-| LEDs | 6 × WS2812 RGB under the displays |
-| Audio | Speaker on the ESP32 internal DAC |
-| Buttons | 3 capacitive touch pads |
-
-> **USB-C cable:** use a USB-A → USB-C cable. A USB-C ↔ USB-C cable is not
-> detected at all. The board most likely lacks the CC pull-down resistors a
-> C-to-C connection needs.
-
-### Pinout
-
-All values were recovered from stock firmware 1.2.1 (see
-[How this was reverse engineered](#how-this-was-reverse-engineered)).
-
-| Function | GPIO | Notes |
-|---|---|---|
-| SPI SCLK | 12 | shared by all six displays |
-| SPI MOSI | 13 | |
-| SPI MISO | (34) | not connected. **Must not be `-1`**: Arduino-ESP32 then falls back to the VSPI default MISO = GPIO19 (the backlight pin!) and makes it an input, so the backlight stays dark. Stock fw passes 34 (input-only, unused). |
-| Display DC | 14 | |
-| Display RST | 27 | shared |
-| Display CS 1…6 | 33, 26, 21, 0, 5, 18 | one per display, driven manually (`TFT_CS = -1`) |
-| Backlight | 19 | LEDC PWM, 25 kHz, 8 bit, **active low** |
-| I²C SDA / SCL | 23 / 22 | 100 kHz; PCF8563 RTC + SHT30 |
-| WS2812 data | 32 | 6 LEDs, GRB order, left to right |
-| Speaker | 25 | internal DAC1 (`i2s_set_dac_mode(I2S_DAC_CHANNEL_RIGHT_EN)`) |
-| Touch buttons | 4, 2, 15 | left, middle, right (T0, T2, T3): the metal inlays in the wood in front of the displays. Stock fw: Button2 with `isCapacitive = true` |
-
-Display driver details: TFT_eSPI `ST7735_DRIVER`, `tft.begin(INITR_REDTAB160x80)`
-(24 px column offset), rotation 0, SPI at 40 MHz. All panels are initialised at
-once with every chip select pulled low.
-
-Backlight: stock firmware computes `duty = 255 − brightness × 2.55`
-(brightness 0…100; values above 100 are replaced with 60).
+Hardware details, pinout, flash layout and the analysis of the stock firmware
+are in [docs/hardware-and-stock-firmware.md](docs/hardware-and-stock-firmware.md).
 
 ---
 
-## Flash layout
+## Features
 
-Stock partition table (identical in this project's `firmware/partitions.csv`):
+- **Correct time:** ESP-IDF SNTP with validated replies, two servers, hourly
+  resync. Time zones are POSIX TZ strings, so daylight saving time switches by
+  itself. The RTC keeps UTC.
+- **All stock themes**, theme switching by touch, 12/24 h, brightness
+- **Web UI** with password, Wi-Fi setup through its own access point with a QR
+  code on the displays (no app or desktop client needed)
+- **Touch pads:** theme, brightness, LEDs, displays off, setup Wi-Fi
+- **RGB LEDs:** static colours, breathing, rainbow
+- **Night mode:** dim or switch off displays and LEDs at night
+- **Temperature and humidity** with calibration, shown on the displays every
+  few seconds if you want
+- **MQTT** with Home Assistant discovery
+- **Custom themes** made in the browser, from a font or your own images
+- **Updates over Wi-Fi** (browser upload or PlatformIO) with automatic rollback
+- `http://nextube.local/` via mDNS
 
-| Name | Type | Offset | Size | Content |
-|---|---|---|---|---|
-| nvs | data/nvs | `0x009000` | 20 KB | ESP-IDF NVS |
-| otadata | data/ota | `0x00e000` | 8 KB | selects the boot slot |
-| app0 | app/ota_0 | `0x010000` | 4.5 MB | **stock firmware** |
-| app1 | app/ota_1 | `0x490000` | 4.5 MB | empty on stock devices, **used by this firmware** |
-| spiffs | data/spiffs | `0x910000` | 6.9 MB | actually **LittleFS** (block size 4096) |
-
-The filesystem contains:
-
-- `/config.json`: all settings, including Wi-Fi SSID/password and API keys in **plain text**
-- `/images/themes/<Theme>/…`: one pre-rendered **80×160 baseline JPEG per digit**
-  (`Numbers/0.jpg` … `9.jpg`), plus `AMPM/`, `MutiInfo/` etc. 16 themes ship
-  with the device (NixieOY, FlipClock, LightFuture, DotMatrix…, …).
-- `/images/system/…`: boot animation, setting icons
-- `/audio/…`: alarm and timer sounds (MP3/WAV)
-
----
-
-## What is wrong with the stock firmware
-
-### Time zone and daylight saving time
-
-The desktop client sends the time zone as a **fixed number of seconds**:
-
-```js
-time_zone: new Date().getTimezoneOffset() * -60   // e.g. 3600 in winter in Central Europe
-```
-
-The firmware stores that value in `config.json` and has **no notion of DST
-rules**. Each NTP sync writes `UTC + time_zone` into the RTC, as local time.
-The clock is one hour off after every DST change, until someone saves the
-settings again from a computer that already switched.
-
-### NTP without validation
-
-The stock firmware uses the Arduino [`NTPClient`](https://github.com/arduino-libraries/NTPClient)
-library (server `pool.ntp.org`, local port 1337). `forceUpdate()` reads bytes
-40–43 of whatever UDP packet arrives and reports success. There is no check of
-packet length, mode, stratum, leap indicator or Kiss-o'-Death. A rate-limited or
-broken reply can therefore write a bogus time into the RTC, for example year
-2036 for an all-zero timestamp. The wrong time stays there until the next
-successful sync.
-
-Sync schedule: first sync 8 s after boot, then every **10 minutes**. A failed
-sync is retried after 30 s. A failed sync also logs the misleading message
-`xQueueSend to xQueueButton failed.` (copy & paste bug).
-
-### Security
-
-The HTTP API (below) has **no authentication**. Anyone on the same network can
-upload or delete files, read `config.json` (Wi-Fi password, API keys), and
-install new firmware.
-
-### Desktop client
-
-The Electron client (v0.0.2, Electron 16, Vue 3) finds the device by
-TCP-connecting to port 80 on every address of the local /24 network. It ships
-shared YouTube Data API and OpenWeatherMap keys that are compiled into the app.
-Those are likely to hit their quotas or be revoked.
+Not implemented (yet): weather, YouTube/Bilibili counters, alarm, timer and the
+other stock "apps", sound.
 
 ---
 
-## Stock firmware internals
+## Installation
 
-Firmware 1.2.1 (build date 2022-06-12) is an **Arduino-ESP32 2.0.x / ESP-IDF
-v4.4** application built with PlatformIO. It uses these libraries:
+You need the Nextube, a **USB-A → USB-C cable** (a USB-C ↔ USB-C cable is not
+detected; the board lacks the resistors a C-to-C connection needs) and a
+computer with Python 3. The USB chip is a CH340: Linux has the driver built in;
+on Windows and older macOS versions you may have to install the CH340 driver.
 
-| Purpose | Library |
-|---|---|
-| Displays | TFT_eSPI (ST7735) + JPEG decoding |
-| Time | NTPClient, RTClib (PCF8563; a second RTC type is selectable via `rtc_type`) |
-| Buttons | Button2 (capacitive) |
-| Audio | ESP8266Audio (`AudioOutputI2S` in internal-DAC mode) |
-| Wi-Fi setup | AutoConnect (captive portal) |
-| Config | ArduinoJson |
-| Filesystem | LittleFS |
+The serial port is `/dev/ttyUSB0` on Linux, `/dev/cu.wchusbserial…` on macOS,
+`COM3` or similar on Windows. Replace it in the commands below.
 
-It runs one FreeRTOS task per function (`Task Display`, `Task Ntp`,
-`Task Weather`, `Task YoutubeAndBili`, `Task Audio`, `Task Button`, `Task IIC`,
-`Task Led`, `Task WifiServer`, `Task Configs`). They exchange data through
-single-item queues ("mailboxes").
+### 1. Back up the whole flash
 
-External services:
-
-- Weather: `http://api.openweathermap.org/data/2.5/weather?q=…` (plain HTTP)
-- YouTube subscribers: `https://www.googleapis.com/youtube/v3/channels?part=statistics&id=…`
-- Bilibili followers: `https://api.bilibili.com/x/web-interface/card?mid=…`
-
-### `config.json` keys
-
-`ssid`, `password`, `rtc_type`, `apps` (list of `{name, app, theme, type, …}`),
-`default_app_name`, `video_site`, `youtube_id`, `youtube_key`, `bili_uid`,
-`weather_api_key`, `City`, `time_zone` (seconds), `temperature_formate`,
-`clock_mode`, `volume`, `lcd_brightness`, `led_brightness`, `backlight_onoff`,
-`backlight_mode`, `backlight_RGB`, `music_file`, `bell_file`, `tone_file`,
-`timer_file`, `alarm_time`, `countdown_time`, `album_switch_time`,
-`album_switch_step`, `pdro_len`, `pdro_sb_len`, `pdro_lb_len`, `pdro_lb_ival`
-(Pomodoro), `info_du`, `info_lst`, `theme`.
-
----
-
-## Stock HTTP API
-
-Port 80, no authentication, JSON responses (`{"status": "OK"}` / `{"status": "FAIL"}`).
-
-| Method | Path | Purpose |
-|---|---|---|
-| POST | `/api/ping` | liveness check (`{"status":"OK","msg":"I am Nextube."}`) |
-| GET | `/api/firmwareVersion` | firmware version |
-| GET | `/api/hardwareVersion` | hardware version |
-| POST | `/api/settings` | update settings, JSON body |
-| POST | `/api/button` | simulate a button, body `{"btn": …}` |
-| POST | `/api/reset` | reboot |
-| POST | `/api/update_firmware` | OTA update, multipart field `file` |
-| GET | `/api/file/ls?path=…` | list directory |
-| POST | `/api/file/upload?path=…` | upload, multipart field `file` |
-| GET | `/api/file/download?path=…` | download |
-| DELETE | `/api/file/delete?path=…` | delete |
-| GET | `/api/file/df` | filesystem usage (`totalBytes`, `usedBytes`) |
-
-`/api/settings` **merges**: the handler checks each key with `containsKey` and
-only applies the keys that are present. So you can fix the DST offset on a
-stock device without a desktop client:
+The backup contains the stock firmware, the stock bootloader and all themes,
+so you can always restore the exact original state.
 
 ```sh
-# summer time in Central Europe (UTC+2)
-curl -X POST http://<nextube-ip>/api/settings -d '{"time_zone": 7200}'
-```
-
-Run that from a cron job at each DST change if you stay on stock firmware.
-
----
-
-## Back up your device first
-
-Before you flash anything, dump the complete 16 MB flash. It contains the stock
-firmware, the stock bootloader and all themes, so you can always restore the
-exact original state. **The dump contains your Wi-Fi password and API keys.
-Never publish it, and keep it outside this repository** (`.gitignore` also
-excludes `backup/` and `*_full_*.bin` as a safety net).
-
-```sh
-# esptool >= 3 (pip install esptool, or the copy shipped with PlatformIO)
-esptool.py --chip esp32 --port /dev/ttyUSB0 flash_id
-esptool.py --chip esp32 --port /dev/ttyUSB0 --baud 921600 \
+pip install esptool
+python -m esptool --chip esp32 --port /dev/ttyUSB0 --baud 921600 \
     read_flash 0 0x1000000 nextube_full_backup.bin
-sha256sum nextube_full_backup.bin > nextube_full_backup.bin.sha256
 ```
 
-Reading takes about 4 minutes at 921600 baud. To verify the dump, compare the
-app slot with the official firmware image: `dd if=nextube_full_backup.bin
-bs=1 skip=$((0x10000)) count=<size of firmware.bin>` must be byte-identical.
+This takes about 4 minutes. **The backup contains your Wi-Fi password and the
+stock API keys in plain text. Never publish it.** Keep it somewhere safe outside
+any git repository.
 
-Full restore:
+Full restore, should you ever need it:
 
 ```sh
-esptool.py --chip esp32 --port /dev/ttyUSB0 --baud 921600 \
+python -m esptool --chip esp32 --port /dev/ttyUSB0 --baud 921600 \
     write_flash 0 nextube_full_backup.bin
 ```
 
----
+### 2. Install the firmware
 
-## Building and flashing this firmware
+**Option A: download a release** (no build tools needed). From the
+[releases page](../../releases), download `nextube-oss-<version>.bin`,
+`nextube_slot.py` and `SHA256SUMS`, then:
 
-Requirements: [PlatformIO Core](https://docs.platformio.org/en/latest/core/installation/index.html)
-(or the VS Code extension) and Python 3.
+```sh
+sha256sum -c SHA256SUMS        # optional: check the download
+python nextube_slot.py --port /dev/ttyUSB0 flash app1 nextube-oss-<version>.bin
+```
+
+**Option B: build it yourself** with [PlatformIO Core](https://docs.platformio.org/en/latest/core/installation/index.html)
+(or the VS Code extension):
 
 ```sh
 cd firmware
-pio run                 # build
-pio run -t upload       # flash into slot app1 and boot it
-pio device monitor      # serial log, 115200 baud
+cp secrets.ini.example secrets.ini   # optional: OTA password for `pio` updates
+pio run -t upload                    # build, flash into slot app1, boot it
+pio device monitor                   # serial log, 115200 baud
 ```
 
-`pio run -t upload` is **overridden** in `platformio.ini`. It does not run
-the usual esptool upload, which would overwrite the bootloader, the partition
-table and the stock firmware in app0. Instead it calls
-[`tools/nextube_slot.py`](tools/nextube_slot.py), which writes only:
+Both ways write only two things: the firmware into the free second app slot
+(**app1**) and the boot selection (`otadata`). The stock firmware in app0, its
+bootloader, the settings and the filesystem with the themes stay as they are.
+`pio run -t upload` is overridden in `platformio.ini` to do exactly that
+through [`tools/nextube_slot.py`](tools/nextube_slot.py); a plain esptool upload
+would overwrite the bootloader and the stock firmware.
 
-- the app image to **app1** (`0x490000`)
-- a fresh `otadata` (`0xe000`) that boots app1
-
-The stock firmware, NVS and the filesystem are untouched.
-
-### Features
-
-- Initialises all six displays and the backlight
-- Mounts the existing LittleFS **without ever formatting it**; reads defaults
-  (Wi-Fi, theme, brightness, 12/24 h) from the stock `config.json`
-- At boot, shows `1 2 3 4 5 6` on the displays for 1.5 s (display order check)
-- Gets the time: RTC first, then **ESP-IDF SNTP** (validated replies, hourly
-  resync, two servers). Local time comes from a **POSIX TZ string**, so DST
-  switches automatically. Writes **UTC** back to the RTC after every sync.
-- Shows HH MM SS using the theme's digit JPEGs (only changed digits are redrawn)
-- Web UI with password, Wi-Fi setup access point with captive portal
-- Touch pads (theme, brightness, LEDs, displays off, setup Wi-Fi), RGB LED
-  effects, night mode
-- Temperature and humidity (SHT30) with calibration, shown on the displays at
-  an adjustable interval
-- MQTT with Home Assistant discovery
-- Custom themes: generate digits from a font or upload own images, in the browser
-- OTA updates (browser upload or `pio`) with automatic rollback
-- mDNS: `http://nextube.local/`
+After the restart the displays show `1 2 3 4 5 6` for a moment, then the time.
 
 ---
 
-## First setup and web UI
+## First setup
 
-### Setup access point
+**Coming from the stock firmware**, the Nextube takes over the Wi-Fi network,
+theme, brightness, 12/24 h and LED settings from the stock `config.json` and
+joins your network right away. Open `http://nextube.local/` (or the IP address
+from your router) and **set an admin password first**: until you do, anyone in
+your network can.
 
-If no Wi-Fi network is configured, or the configured one can't be reached
-within 60 s after a restart, the Nextube opens its own Wi-Fi network:
+**Without a configured network**, or if the configured one is not reachable
+within 60 s after a restart, the Nextube opens its own Wi-Fi network and shows:
 
 | Panel | Shows |
 |---|---|
 | 1 | `WiFi Setup` |
-| 2 | Wi-Fi QR code (scan it with the phone camera to join) |
+| 2 | Wi-Fi QR code: scan it with the phone camera to join |
 | 3 | network name `Nextube-XXXX` |
-| 4 | the 8-digit key (new on every start of the AP) |
+| 4 | the 8-digit key (new each time the setup network opens) |
 | 5 | `192.168.4.1` |
 
-Join it, and the phone opens the setup page as a captive portal (otherwise
-open `http://192.168.4.1/`). Set an admin password, press **Scan**, pick your
-network, enter its password and press **Connect**. The page shows the new IP
-address. The setup network turns off 30 s after the connection works, or
-immediately with **Finish setup**.
+Join it, and the phone opens the setup page by itself (otherwise open
+`http://192.168.4.1/`). Set an admin password, press **Scan**, pick your
+network, enter its password and press **Connect**. The page shows the new
+address. The setup network turns off 30 s after the connection works, or right
+away with **Finish setup**.
 
-While the AP serves a phone, the firmware does not scan or retry the home
-network, because that makes the radio hop channels and drops the phone. The
-network list on the setup page is scanned once, right before the AP opens.
+You can also open the setup network later: hold the **middle pad for 8 s**. Tap
+any pad to close it again; it also closes after 10 minutes without a phone.
 
-If the home network goes away later (router restart), the clock keeps running.
-After 60 s the setup AP opens in the background, and the firmware retries the
-home network every 3 minutes while no phone is connected to the AP. The setup
-screen only replaces the clock if the Nextube has not been connected since its
-last restart.
+If your home network goes away later (router restart), the clock keeps
+running. After 60 s the setup network opens in the background, and the Nextube
+retries your network every 3 minutes while no phone is connected to it. The
+setup screen only replaces the clock if the Nextube hasn't been connected since
+it was switched on.
 
-### Web UI
+---
 
-Open `http://nextube.local/` (or the IP address). User name `admin`.
+## Web UI
 
-- Status: time, NTP, Wi-Fi, firmware version and slot, uptime
-- Clock: theme, 12/24 h, brightness (live preview)
-- LEDs: effect, colour per LED, brightness
-- Night mode: time window, display brightness at night, LEDs off
-- Temperature & humidity: current values, calibration, °C/°F, display interval
-- MQTT / Home Assistant: broker, login, base topic, discovery, connection state
-- Custom themes: editor with preview, list, use, delete
-- Time: time zone (preselected from your browser) or any POSIX TZ string, NTP servers
-- Wi-Fi: scan and connect
-- Firmware update: upload a `firmware.bin`; it runs on trial with rollback
-  (see [OTA](#updates-over-wi-fi-ota)). About 12 s for 1 MB.
-- Admin password, restart
+Open `http://nextube.local/`, user name `admin`.
 
-**Security model.** Plain HTTP on the local network, HTTP Basic auth. The
-password is stored as a PBKDF2-HMAC-SHA256 hash (random salt, 4096 iterations)
-in `/oss/settings.json`. Failed logins are slowed down.
-
-- No password set yet: from the LAN only the status page and "set password"
-  work (trust on first use). Set it right after installing.
-- Clients connected through the setup AP are always trusted: they had to read
-  the AP key off the panels, so they have physical access. **This is also the
-  password reset:** if you forget the password, make the Nextube open its setup
-  AP (for example, start it where your Wi-Fi is out of reach).
-- The Wi-Fi password is stored in plain text in `/oss/settings.json`, like the
-  stock firmware does in `config.json`. Anyone with USB access can read it.
-
-### HTTP API
-
-All endpoints take and return JSON (`Content-Type: application/json`).
-Basic auth as above.
-
-| Method | Path | |
-|---|---|---|
-| GET | `/api/status` | time, Wi-Fi, AP, version, slot, uptime, `climate` (corrected and raw temperature/humidity), `mqtt` (`connected`, `error`, `topic`) |
-| GET | `/api/settings` | theme (+ list of themes), `hour24`, `brightness`, `tz`, `tz_name`, `ntp`, `leds` (`mode`, `brightness`, `colors` as `#rrggbb`), `night` (`enabled`, `start`, `end` as `HH:MM`, `brightness`, `leds_off`), `climate` (`temp_offset`, `hum_offset`, `fahrenheit`, `show`, `every`, `duration`), `mqtt` (`enabled`, `host`, `port`, `user`, `password` (write only; GET returns `password_set`), `base`, `discovery`) |
-| POST | `/api/settings` | any subset of the above; `"save": false` applies without saving (brightness preview). All or nothing: if any field is invalid, nothing changes. |
-| GET | `/api/wifi/scan` | `{"scanning":true}` while a scan runs, then `{"networks":[…]}` |
-| POST | `/api/wifi` | `{"ssid","password"}`: save and connect |
-| POST | `/api/password` | `{"password"}`: set or change the admin password (min. 8 characters) |
-| POST | `/api/setup/finish` | close the setup AP now |
-| POST | `/api/reboot` | restart |
-| POST | `/api/update` | multipart upload of a `firmware.bin` |
-| GET | `/api/themes` | all themes (`custom` flag), current theme, filesystem `total`/`used` |
-| POST | `/api/themes/create` | `{"name"}`: new custom theme (letters, digits, `-`, `_`; max. 24) |
-| POST | `/api/themes/upload?name=&digit=` | multipart field `file`: one digit, 80×160 baseline JPEG, max. 100 KB |
-| POST | `/api/themes/finish` | `{"name","use"}`: check that all ten digits exist, make the theme visible |
-| POST | `/api/themes/delete` | `{"name"}`: custom themes only |
-| GET | `/api/debug/touch` | raw touch readings, baselines, pressed state |
-| POST | `/api/debug/touchviz` | `{"seconds"}`: LEDs show live how strongly each pad reacts |
-| POST | `/api/debug/leds` | `{"colors":[[r,g,b]×6],"seconds"}`: set the LEDs directly |
-
-```sh
-curl -u admin:PASSWORD http://nextube.local/api/status
-curl -u admin:PASSWORD -H 'Content-Type: application/json' \
-     -d '{"theme":"FlipClock"}' http://nextube.local/api/settings
-curl -u admin:PASSWORD -F firmware=@firmware.bin http://nextube.local/api/update
-```
-
-### Test builds
-
-```sh
-# open the setup AP on every boot, as if no Wi-Fi were configured
-PLATFORMIO_BUILD_FLAGS=-DNEXTUBE_FORCE_SETUP pio run -e ota -t upload
-# same, but also join the configured network (AP closes 30 s later)
-PLATFORMIO_BUILD_FLAGS="-DNEXTUBE_FORCE_SETUP -DNEXTUBE_FORCE_SETUP_KEEP_STA" pio run -e ota -t upload
-```
-
-Careful: with plain `NEXTUBE_FORCE_SETUP` the Nextube leaves your network on
-every restart, so the next update has to go through the setup AP or USB.
+| Section | |
+|---|---|
+| Status | time, NTP, Wi-Fi, firmware version and slot, uptime, sensor, MQTT |
+| Clock | theme, 12/24 h, brightness (live preview) |
+| Custom themes | editor with preview, list, use, delete |
+| LEDs | effect, colour per LED, brightness |
+| Temperature & humidity | current values, calibration, °C/°F, display interval |
+| Night mode | time window, display brightness at night, LEDs off |
+| MQTT / Home Assistant | broker, login, base topic, discovery, connection state |
+| Time | time zone (preselected from your browser) or any POSIX TZ string, NTP servers |
+| Wi-Fi | scan and connect |
+| Firmware update | upload a `firmware.bin` |
+| Device | admin password, restart |
 
 ---
 
@@ -409,7 +188,7 @@ every restart, so the next update has to go through the setup AP or USB.
 
 ### Touch pads
 
-The three metal inlays in front of the displays are capacitive touch pads.
+The three metal inlays in the wood in front of the displays are touch pads.
 
 | Pad | Tap | Hold |
 |---|---|---|
@@ -418,26 +197,23 @@ The three metal inlays in front of the displays are capacitive touch pads.
 | Right | next theme | brighter |
 
 While the displays are off, or dimmed by night mode, the first touch only
-wakes them (for 30 s in night mode) and does nothing else. A setup Wi-Fi opened
-by touch shows the setup screen; tap any pad to close it again. It also closes
-after 10 minutes without a connected phone. Changes made by touch are saved
-after 5 s.
+wakes them (for 30 s in night mode) and does nothing else. Changes made by
+touch are saved after 5 s.
 
 Measured on one device: a finger on a pad lowers the ESP32 touch reading by
-45-85 % (idle noise below 3 %). The firmware counts a press at 30 % below the
+45–85 % (idle noise below 3 %). The firmware counts a press at 30 % below the
 pad's own baseline and a release only once the reading is back within 12 % for
-100 ms. A resting finger gives a weaker, noisier signal than a tap, and with a
+100 ms; a resting finger gives a weaker, noisier signal than a tap, and with a
 tighter release threshold a hold broke up into several taps. The baseline
-follows slow drift while the pad is not touched. `POST /api/debug/touchviz`
-shows the signal on the LEDs (red = signal, green = counted as pressed), which
-helps if another device behaves differently.
+follows slow drift while the pad is not touched. If your pads behave
+differently, `POST /api/debug/touchviz` shows the signal on the LEDs (red =
+signal strength, green = counted as pressed).
 
 ### LEDs
 
-Six WS2812 LEDs under the displays. Effects: off, static colours (one per LED),
-breathing, rainbow. Brightness is perceptual (quadratic). The first start takes
-over the stock settings (`backlight_onoff`, `backlight_mode`, `backlight_RGB`,
-`led_brightness`). The stock "Spectrum" (music) mode is not implemented.
+Six RGB LEDs under the displays. Effects: off, static colours (one per LED),
+breathing, rainbow. Brightness is perceptual (quadratic). The stock "Spectrum"
+(music) mode is not implemented.
 
 ### Night mode
 
@@ -449,26 +225,23 @@ the time is known (RTC or NTP).
 
 ## Temperature and humidity
 
-An SHT30 on the I2C bus (address 0x44, or 0x45 on some boards) is read every
-5 s (single shot, high repeatability, CRC checked).
+The SHT30 sensor is read every 5 s.
 
 **Calibration.** The sensor sits inside the case, next to the ESP32 and the
 backlights, so it reads warm. On the author's device the reading was 1.9 °C
-too high once the case had warmed up (the case was already warm, so readings
-were stable a few minutes after a restart). Compare with a good reference
-after the clock has been running for a while, then set:
+too high once the case had warmed up. Compare with a good reference after the
+clock has been running for a while, then set in the web UI:
 
-- **Temperature correction**: reference minus displayed raw value, e.g. `-1.9`.
-- **Humidity correction**: the relative humidity is first recomputed for the
+- **Temperature correction:** reference minus the raw value, e.g. `-1.9`.
+- **Humidity correction:** the relative humidity is first recomputed for the
   corrected temperature (same absolute humidity, Magnus formula). Raw 37.6 %
   at 25.0 °C becomes 42.2 % at 23.1 °C. Compare that with the reference
   (40.5 % here, so `-1.7`).
 
-**Display.** Optional, every N seconds for M seconds (default 60/6, phase
-shifted so it doesn't hide the minute change). Uses the theme's big digits and
-its `MutiInfo` symbols: `[T][T][°C] [H][H][%]`. The % symbol is only 13×36
-pixels, so it is enlarged three times. Themes without `MutiInfo` (Custom*)
-fall back to plain text.
+**Display.** Optional, every N seconds for M seconds (default every 60 s for
+6 s, shifted so it doesn't hide the minute change). Uses the theme's big digits
+and its own `°C` and `%` symbols. Themes without those symbols (all custom
+themes, and the stock `Custom*` ones) show plain text instead.
 
 ---
 
@@ -481,15 +254,16 @@ discovery on, a device **Nextube** with these entities appears:
 | Entity | Type | |
 |---|---|---|
 | Temperature, Humidity | sensor | calibrated values |
-| LEDs | light (JSON schema) | on/off, RGB colour (applied to all six LEDs), brightness, effect `static`/`breath`/`rainbow` |
-| Display brightness | number | 1-100 |
+| LEDs | light | on/off, colour (all six LEDs), brightness, effect `static`/`breath`/`rainbow` |
+| Display brightness | number | 1–100 |
 | Theme | select | all themes on the device |
 | Displays | switch | panels on/off |
 | Night mode | switch | night mode enabled |
 | Wi-Fi signal | sensor (diagnostic) | dBm |
 | Restart | button | |
 
-Topics (`<base>` = `nextube/nextube_xxxxxx`, last three MAC bytes):
+Topics (`<base>` = `nextube/nextube_xxxxxx`, the last three bytes of the MAC
+address):
 
 | Topic | |
 |---|---|
@@ -497,24 +271,20 @@ Topics (`<base>` = `nextube/nextube_xxxxxx`, last three MAC bytes):
 | `<base>/state` | JSON, on every change and every 60 s |
 | `<base>/leds/state` | JSON light state |
 | `<base>/{leds,brightness,theme,displays,night,restart}/set` | commands |
-| `homeassistant/<component>/<id>/<object>/config` | discovery, retained; re-sent when Home Assistant publishes `homeassistant/status = online` |
+| `homeassistant/<component>/<id>/<object>/config` | discovery, retained; sent again when Home Assistant publishes `homeassistant/status = online` |
 
 ```sh
 mosquitto_pub -h homeassistant.local -u USER -P PASS -t nextube/nextube_xxxxxx/theme/set -m FlipClock
 ```
 
-If the broker is unreachable the clock keeps running. Reconnects back off from
-5 s to 2 min. A connection attempt blocks the main loop for at most about 2 s
-(TCP connect) plus 3 s (MQTT handshake). If the broker host doesn't answer at
-all, the seconds can stutter once per attempt. The MQTT password is stored in
-plain text in `/oss/settings.json` (like the Wi-Fi password) and is never
-returned by the API. No TLS (local broker assumed).
+If the broker is unreachable, the clock keeps running and reconnects with a
+backoff from 5 s to 2 min. If the broker host doesn't answer at all, the
+seconds can stutter once per attempt (a connection attempt blocks for up to
+about 5 s). No TLS: a broker in the local network is assumed.
 
-Tested with Home Assistant and its Mosquitto add-on: the device and
-all entities appear automatically and sort into Controls, Sensors,
-Configuration and Diagnostic. Also tested against Mosquitto 2.0 with a
-scripted client: every command, a wrong password ("login rejected"), broker
-outage and automatic reconnect.
+Tested with Home Assistant and its Mosquitto add-on, and against Mosquitto 2.0
+with a scripted client (every command, wrong password, broker outage,
+reconnect).
 
 ---
 
@@ -529,78 +299,157 @@ Nextube only stores the finished images.
   name (`3.png`) becomes that digit; the rest are used in alphabetical order.
   Fill (crop), fit (bars in a chosen colour) or stretch.
 
-A theme is `/images/themes/<name>/Numbers/0.jpg … 9.jpg`, 80×160 pixels,
-**baseline** JPEG (the decoder can't read progressive JPEGs). The device checks
-every upload (JPEG, baseline, exact size, max. 100 KB) before it replaces
-anything. Digit 0 is uploaded last, so a theme only shows up once it is
-complete. Themes created this way carry a marker file `.oss-theme`. **Only
-those can be changed or deleted. The stock themes are read only.** Custom
-themes have no `MutiInfo` symbols, so the temperature screen shows plain text
-symbols with them.
+A theme is a folder `/images/themes/<name>/Numbers/` with `0.jpg` … `9.jpg`,
+80×160 pixels, **baseline** JPEG (the decoder can't read progressive JPEGs).
+The Nextube checks every upload (JPEG, baseline, exact size, max. 100 KB)
+before it replaces anything. Only themes made this way (marked by a file
+`.oss-theme`) can be changed or deleted; **the stock themes are read only.**
 
-**Space.** The stock themes use 6.5 of the 7.3 MB filesystem. About 700 KB are
-free, 300 KB of which stay reserved for settings, which is enough for a few
-custom themes (a generated one needs roughly 50–100 KB). Counting the used
-space with `LittleFS.usedBytes()` takes about 4.5 s and blocks the filesystem,
-so the firmware counts once in the background at boot and then keeps the
-number up to date itself.
+**Space is limited.** The stock themes use 6.5 of the 7.3 MB filesystem. About
+700 KB are free, 300 KB of which stay reserved for settings. A generated theme
+needs roughly 50–100 KB, so a few fit.
 
 ---
 
-## Updates over Wi-Fi (OTA)
+## Updates
 
-The first install of an OTA-capable build needs USB (see above). After that:
+**In the browser:** *Firmware update* in the web UI, upload a `firmware.bin`
+(from a release, or `firmware/.pio/build/nextube/firmware.bin`). About 12 s for
+1 MB.
+
+**With PlatformIO** (only for builds with an OTA password, see
+[Development](#development)):
 
 ```sh
 cd firmware
-cp secrets.ini.example secrets.ini   # once; set your own password
-pio run -e ota -t upload             # build and upload to nextube.local
+pio run -e ota -t upload   # build and send to nextube.local
 ```
 
-- `secrets.ini` is git-ignored. The password is compiled into the firmware.
-  **A build without a password has OTA disabled.** Device and upload must use
-  the same password, so the first USB install must already contain it.
-- The upload uses `espota` (ArduinoOTA, UDP/TCP 3232). The device connects
-  back to your computer on a random TCP port, so a host firewall must allow
-  incoming connections from the Nextube.
-- Filesystem uploads over OTA are refused, so the themes can't be overwritten.
-- The panels show `UPDATE` and the progress while uploading.
+The panels show `UPDATE` and the progress while uploading.
 
-**Slots.** An OTA update always writes the *inactive* slot and then boots it.
-Running from app1, the first OTA update therefore **overwrites the stock
-firmware in app0**. After that, the open firmware alternates between app0 and
-app1, and the previous version is always kept in the other slot. To get the
-stock firmware back, flash the official `firmware.bin` over USB:
-`tools/nextube_slot.py flash app0 firmware.bin`.
+**Slots.** An update always writes the *inactive* app slot and then boots it.
+The first update after the USB install therefore **overwrites the stock
+firmware in app0**. From then on the firmware alternates between app0 and
+app1, and the previous version stays in the other slot.
 
-**Rollback.** The stock bootloader has no rollback support, so the firmware
-does it itself: a freshly uploaded image runs *on trial*. If it reboots three
-times before it has been up for 60 seconds, it switches back to the other slot
-(the previous version) and restarts. This covers crashes and boot loops after
-`setup()` has started. An image that hangs without rebooting, or crashes before
-`setup()`, still needs USB (`nextube_slot.py boot app0|app1`).
-
-To test the rollback, upload a build that aborts three seconds into every boot:
-
-```sh
-PLATFORMIO_BUILD_FLAGS=-DNEXTUBE_CRASH_TEST pio run -e ota -t upload
-```
-
-It should boot three times (`on trial, boot 1/3` … `3/3`) and then log
-`trial failed, rolling back to <previous slot>`.
+**Rollback.** A freshly installed version runs *on trial*. If it restarts three
+times before it has been up for 60 seconds, the Nextube switches back to the
+previous version by itself. (The stock bootloader has no rollback support, so
+the firmware does this itself.) A version that hangs without restarting, or
+crashes before its setup code runs, still needs USB:
+`python tools/nextube_slot.py boot app0` (or `app1`).
 
 ---
 
-## Configuration
+## Going back to the stock firmware
 
-Normally everything is set in the [web UI](#web-ui). Under the hood:
+**Before the first update** the stock firmware is still in app0:
+
+```sh
+python tools/nextube_slot.py --port /dev/ttyUSB0 status      # which slot boots
+python tools/nextube_slot.py --port /dev/ttyUSB0 boot app0   # stock firmware
+python tools/nextube_slot.py --port /dev/ttyUSB0 boot app1   # open firmware
+```
+
+**After an update** it has been overwritten. Restore your full backup (see
+[Installation](#1-back-up-the-whole-flash)), or flash the official stock
+`firmware.bin` into app0:
+`python tools/nextube_slot.py --port /dev/ttyUSB0 flash app0 firmware.bin`.
+
+Notes:
+
+- The stock firmware keeps **local** time in the RTC, this firmware keeps
+  **UTC**. Right after switching, the clock can be off by the UTC offset until
+  the first NTP sync, a few seconds after Wi-Fi is up.
+- The open firmware never writes outside its own folder `/oss` (and the custom
+  theme folders), so the stock settings in `/config.json` are unchanged.
+- A stock firmware update (desktop client or `/api/update_firmware`) running
+  from app0 writes into app1 and replaces this firmware.
+
+---
+
+## Security
+
+The stock firmware has no authentication at all. This one:
+
+- **Admin password** with HTTP Basic auth, stored as PBKDF2-HMAC-SHA256 (random
+  salt, 4096 iterations) in `/oss/settings.json`. Failed logins are slowed down.
+- **No password set yet:** from the local network only the status and "set
+  password" work (trust on first use). Set it right after installing.
+- **Setup network = physical access.** Clients of the setup network are always
+  trusted, because its key is only shown on the displays. **This is also the
+  password reset:** hold the middle pad for 8 s, join the setup network and set
+  a new password.
+- **Cross-site requests are blocked:** every `POST` needs the header
+  `X-Nextube: 1`. A web page in your browser can't send it to the clock, so it
+  can't change settings or upload firmware, even while you are logged in. The
+  page can't be embedded in frames.
+- **OTA through PlatformIO** needs its own password, compiled into the
+  firmware. Release builds have it switched off; updates through the web UI
+  need the admin password.
+
+Limits you should know:
+
+- Plain HTTP. In your own network that is the usual trade-off for a device like
+  this, but anyone who can read your network traffic can read the password.
+- The Wi-Fi and MQTT passwords are stored in plain text in
+  `/oss/settings.json`, like the stock firmware does in `config.json`. Anyone
+  with USB access can read them.
+- The setup network key has 8 digits. Someone close by who records a phone
+  joining could crack it offline and then use the setup network while it is
+  open. Keep setup sessions short (**Finish setup**).
+- MQTT commands are trusted: whoever may publish to the Nextube's topics on
+  your broker can switch displays, LEDs, theme, brightness and night mode and
+  restart it, but not change Wi-Fi, passwords or firmware.
+- A device in your network can make the Nextube unresponsive with large or many
+  requests. It recovers after a restart.
+
+---
+
+## HTTP API
+
+JSON in and out (`Content-Type: application/json`), HTTP Basic auth with user
+`admin`. Every `POST` needs the header `X-Nextube: 1`.
+
+| Method | Path | |
+|---|---|---|
+| GET | `/api/status` | time, Wi-Fi, setup network, version, slot, uptime, `climate` (corrected and raw values), `mqtt` (`connected`, `error`, `topic`) |
+| GET | `/api/settings` | `theme` (+ `themes`), `hour24`, `brightness`, `tz`, `tz_name`, `ntp`, `leds` (`mode`, `brightness`, `colors` as `#rrggbb`), `night` (`enabled`, `start`, `end` as `HH:MM`, `brightness`, `leds_off`), `climate` (`temp_offset`, `hum_offset`, `fahrenheit`, `show`, `every`, `duration`), `mqtt` (`enabled`, `host`, `port`, `user`, `password_set`, `base`, `discovery`) |
+| POST | `/api/settings` | any subset of the above (`mqtt.password` is write only); `"save": false` applies without saving. All or nothing: if any field is invalid, nothing changes. |
+| GET | `/api/wifi/scan` | `{"scanning":true}` while a scan runs, then `{"networks":[…]}` |
+| POST | `/api/wifi` | `{"ssid","password"}`: save and connect |
+| POST | `/api/password` | `{"password"}`: set or change the admin password (8–64 characters) |
+| POST | `/api/setup/finish` | close the setup network now |
+| POST | `/api/reboot` | restart |
+| POST | `/api/update` | multipart upload of a `firmware.bin` |
+| GET | `/api/themes` | all themes (`custom` flag), current theme, filesystem `total`/`used` |
+| POST | `/api/themes/create` | `{"name"}`: new custom theme (letters, digits, `-`, `_`; max. 24) |
+| POST | `/api/themes/upload?name=&digit=` | multipart field `file`: one digit, 80×160 baseline JPEG, max. 100 KB |
+| POST | `/api/themes/finish` | `{"name","use"}`: check that all ten digits exist, make the theme visible |
+| POST | `/api/themes/delete` | `{"name"}`: custom themes only |
+| GET | `/api/debug/touch` | raw touch readings, baselines, pressed state |
+| POST | `/api/debug/touchviz` | `{"seconds"}`: LEDs show live how strongly each pad reacts |
+| POST | `/api/debug/leds` | `{"colors":[[r,g,b]×6],"seconds"}`: set the LEDs directly |
+
+```sh
+curl -u admin:PASSWORD http://nextube.local/api/status
+curl -u admin:PASSWORD -H 'X-Nextube: 1' -H 'Content-Type: application/json' \
+     -d '{"theme":"FlipClock"}' http://nextube.local/api/settings
+curl -u admin:PASSWORD -H 'X-Nextube: 1' -F firmware=@firmware.bin http://nextube.local/api/update
+```
+
+---
+
+## Configuration files
+
+Normally everything is set in the web UI. Under the hood:
 
 1. `/config.json`: the stock settings. **Read only.** Used as defaults (Wi-Fi,
-   theme, brightness, 12/24 h), so a device coming from the stock firmware
-   works right away.
+   theme, brightness, 12/24 h, LEDs, °C/°F), so a device coming from the stock
+   firmware works right away.
 2. `/oss/settings.json`: this firmware's settings. The web UI writes only this
-   file (atomically, via a temp file), and its values override `config.json`.
-   Nothing outside `/oss` is ever written.
+   file (atomically, through a temporary file), and its values override
+   `config.json`.
 
 ```json
 {
@@ -611,6 +460,10 @@ Normally everything is set in the [web UI](#web-ui). Under the hood:
   "brightness": 31,
   "hour24": true,
   "wifi": { "ssid": "…", "password": "…" },
+  "leds": { "mode": "static", "brightness": 60, "colors": [[255, 80, 0], …] },
+  "night": { "enabled": true, "start": "01:00", "end": "05:00", "brightness": 0, "leds_off": true },
+  "climate": { "temp_offset": -1.9, "hum_offset": -1.7, "fahrenheit": false, "show": true, "every": 60, "duration": 6 },
+  "mqtt": { "enabled": true, "host": "homeassistant.local", "port": 1883, "user": "…", "password": "…", "base": "nextube", "discovery": true },
   "admin": { "salt": "…", "hash": "…" }
 }
 ```
@@ -630,75 +483,69 @@ take the string from [posix_tz_db](https://github.com/nayarsystems/posix_tz_db/b
 
 ---
 
-## Switching between stock and open firmware
+## Development
 
-```sh
-python tools/nextube_slot.py --port /dev/ttyUSB0 status      # which slot boots
-python tools/nextube_slot.py --port /dev/ttyUSB0 boot app0   # stock firmware*
-python tools/nextube_slot.py --port /dev/ttyUSB0 boot app1   # open firmware*
-python tools/nextube_slot.py --port /dev/ttyUSB0 flash app1 firmware.bin
+```
+firmware/            PlatformIO project (Arduino-ESP32 2.0.x / ESP-IDF 4.4)
+  src/main.cpp       setup, main loop, clock and climate screens, touch actions
+  src/web.cpp        HTTP server and API;  src/web_ui.h: the single-page UI
+  src/net.cpp        Wi-Fi, setup network, captive portal, mDNS
+  src/ota.cpp        ArduinoOTA and the trial/rollback logic
+  src/settings.cpp   /config.json import, /oss/settings.json
+  src/…              displays, touch, leds, power (night mode), climate, mqtt, themes
+tools/nextube_slot.py  flash a slot / select the boot slot without touching the rest
+docs/                hardware and stock firmware notes
 ```
 
-\* As long as no OTA update of this firmware has been made; see
-[Updates over Wi-Fi](#updates-over-wi-fi-ota).
+**OTA password.** `firmware/secrets.ini` (git-ignored, copy it from
+`secrets.ini.example`) holds the password for `pio run -e ota -t upload`. It is
+compiled into the firmware; a build without it has PlatformIO OTA switched off.
+Device and upload must use the same password, so the USB install must already
+contain it. The upload uses `espota` (port 3232); the Nextube connects back to
+your computer on a random TCP port, so a host firewall must allow that.
 
-Notes:
+**Test builds:**
 
-- The stock firmware stores **local** time in the RTC, this firmware stores
-  **UTC**. Right after switching, the clock can be off by the UTC offset until
-  the first NTP sync, which takes a few seconds once Wi-Fi is up.
-- If you run a stock OTA update (`/api/update_firmware` or the desktop client)
-  while the stock firmware runs from app0, it writes into **app1** and replaces
-  this firmware. Flash it again afterwards.
+```sh
+# open the setup network on every boot, as if no Wi-Fi were configured
+PLATFORMIO_BUILD_FLAGS=-DNEXTUBE_FORCE_SETUP pio run -e ota -t upload
+# same, but also join the configured network (setup network closes 30 s later)
+PLATFORMIO_BUILD_FLAGS="-DNEXTUBE_FORCE_SETUP -DNEXTUBE_FORCE_SETUP_KEEP_STA" pio run -e ota -t upload
+# abort 3 s into every boot: tests the rollback (3 boots, then back to the previous slot)
+PLATFORMIO_BUILD_FLAGS=-DNEXTUBE_CRASH_TEST pio run -e ota -t upload
+```
+
+With plain `NEXTUBE_FORCE_SETUP` the Nextube leaves your network on every
+restart, so the next update has to go through the setup network or USB.
+
+**Releases** are built by GitHub Actions ([`.github/workflows/build.yml`](.github/workflows/build.yml))
+when a tag `v*` is pushed, without `secrets.ini`. Don't publish a
+`firmware.bin` from your own build directory: it contains your OTA password.
 
 ---
 
 ## Roadmap
 
-- [x] Hardware map, flash layout, stock API documented
 - [x] Side-by-side installation with slot switching
-- [x] Six displays with stock themes, correct local time incl. DST
-- [x] OTA updates with password and automatic rollback
-- [x] mDNS (`nextube.local`)
-- [x] Web UI and HTTP API with authentication (settings, Wi-Fi, firmware upload)
-- [x] Wi-Fi setup without the stock firmware (setup AP, QR code, captive portal)
-- [x] Custom themes through the web UI (font generator, own images)
-- [x] Touch pads, WS2812 LED effects, night mode
-- [x] SHT30 temperature/humidity with calibration and display
-- [ ] Weather
+- [x] All stock themes, correct local time including DST
+- [x] Web UI and HTTP API with authentication
+- [x] Wi-Fi setup without the stock firmware (setup network, QR code, captive portal)
+- [x] Updates over Wi-Fi with automatic rollback
+- [x] Touch pads, LED effects, night mode
+- [x] Temperature and humidity with calibration and display
 - [x] MQTT with Home Assistant discovery
+- [x] Custom themes in the browser
+- [ ] Weather
 - [ ] Optional HTTPS
-
----
-
-## How this was reverse engineered
-
-No source code was available, only the official `firmware.bin` (1.2.1) and the
-desktop client installers.
-
-- **Desktop client:** the NSIS installer contains an Electron `app.asar`.
-  Its preload script contains all HTTP API calls and the esptool invocations
-  (`write_flash 0x10000` for the app, `0x910000` for the filesystem image).
-- **Firmware:** the ESP32 app image was split into segments (`esptool
-  image_info`) and disassembled with [Capstone](https://www.capstone-engine.org/)
-  6 (Xtensa). A small script finds functions by their `entry` instruction,
-  resolves `l32r` literals to strings and builds call graphs. Pins were read
-  from constant arguments at the call sites of `pinMode`, `digitalWrite`,
-  `Wire.begin`, `SPI.begin`, `ledcSetup`/`ledcAttachPin` and the Button2
-  constructor. The NTP behaviour was read directly from the `NTPClient` and
-  `Task Ntp` code.
-- **Device:** chip, flash size and partition table were read with esptool, and
-  the filesystem was mounted from a flash dump with
-  [littlefs-python](https://github.com/jrast/littlefs-python).
 
 ---
 
 ## Legal
 
 This repository contains **no** vendor code, binaries, themes or audio. You need
-your own device and, for restoring, your own flash backup. "Rotrics" and
-"Nextube" are trademarks of their respective owners. This project is
-independent and not endorsed by them.
+your own device; the themes come from its filesystem. "Rotrics" and "Nextube"
+are trademarks of their respective owners. This project is independent and not
+endorsed by them.
 
 License: [MIT](LICENSE). This covers the code and documentation in this
 repository only, not the vendor firmware, themes or audio.
