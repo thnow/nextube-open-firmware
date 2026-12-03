@@ -7,6 +7,7 @@
 #include <WiFi.h>
 
 #include "board.h"
+#include "climate.h"
 #include "displays.h"
 #include "leds.h"
 #include "net.h"
@@ -57,6 +58,38 @@ static void drawSetupScreen() {
   invalidate();
 }
 
+// Temperature and humidity with the theme's big digits and its MutiInfo
+// symbols:  [T][T][°C] [H][H][%]. Redraws only when a value changes.
+static int climateShownT = INT_MIN, climateShownH = INT_MIN;
+
+static void drawClimate() {
+  float tf = climate::temperature();
+  if (settings.fahrenheit) tf = tf * 9 / 5 + 32;
+  const int t = lroundf(tf);
+  const int h = min(99L, lroundf(climate::humidity()));
+  const String base = "/images/themes/" + settings.theme + "/MutiInfo/";
+  if (t != climateShownT) {
+    if (t >= 0 && t <= 99) {
+      displays.drawJpg(0, settings.digitPath(t / 10).c_str());
+      displays.drawJpg(1, settings.digitPath(t % 10).c_str());
+    } else {
+      char s[8];
+      snprintf(s, sizeof(s), "%d", t);
+      displays.drawLines(0, s);
+      displays.drawLines(1, "");
+    }
+    const String sym = base + (settings.fahrenheit ? "Temperature/degreef.jpg" : "Temperature/degreec.jpg");
+    if (!displays.drawJpgCentered(2, sym.c_str())) displays.drawLines(2, settings.fahrenheit ? "F" : "C");
+    climateShownT = t;
+  }
+  if (h != climateShownH) {
+    displays.drawJpg(3, settings.digitPath(h / 10).c_str());
+    displays.drawJpg(4, settings.digitPath(h % 10).c_str());
+    if (!displays.drawJpgCentered(5, (base + "Humidity/humidity.jpg").c_str(), 3)) displays.drawLines(5, "%");
+    climateShownH = h;
+  }
+}
+
 static void drawClock() {
   struct tm lt;
   const time_t now = time(nullptr);
@@ -100,6 +133,7 @@ void setup() {
 
   timekeeping::begin(settings.tz.c_str(), settings.ntp1.c_str(), settings.ntp2.c_str());
 
+  climate::begin();
   touch::begin();
   net::begin(kHostname);
   ota::begin(kHostname);
@@ -199,6 +233,7 @@ void loop() {
   web::loop();
   applySettings();
   settings.loop();
+  climate::loop();
   touch::loop();
   for (touch::Press p; touch::next(p);) handleTouch(p);
   power::loop();
@@ -219,8 +254,30 @@ void loop() {
     if (!timekeeping::valid()) showStatus(" WIFI ");
   }
 
-  static time_t lastDrawn = 0;
+  // Every climateEvery seconds, show temperature/humidity for climateDuration
+  // seconds (phase-shifted by half a period, so not at the minute change).
+  static bool climateOn = false;
   const time_t now = time(nullptr);
+  const bool wantClimate = settings.climateShow && climate::valid() && timekeeping::valid() &&
+                           (now + settings.climateEvery / 2) % settings.climateEvery < settings.climateDuration;
+  if (wantClimate) {
+    static uint32_t rev = 0;
+    if (!climateOn || rev != settings.revision) {
+      climateShownT = climateShownH = INT_MIN;  // theme/unit may have changed
+      rev = settings.revision;
+    }
+    climateOn = true;
+    drawClimate();
+    invalidate();
+    delay(5);
+    return;
+  }
+  if (climateOn) {
+    climateOn = false;
+    invalidate();
+  }
+
+  static time_t lastDrawn = 0;
   if (timekeeping::valid() && now != lastDrawn) {
     lastDrawn = now;
     drawClock();

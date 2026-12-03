@@ -8,8 +8,25 @@
 
 Displays displays;
 
+// Integer upscaling for small images: every decoded pixel becomes a
+// jpgScale x jpgScale block, placed relative to (jpgX0, jpgY0).
+static uint8_t jpgScale = 1;
+static int16_t jpgX0 = 0, jpgY0 = 0;
+
 static bool jpgOutput(int16_t x, int16_t y, uint16_t w, uint16_t h, uint16_t* bitmap) {
-  displays.tft().pushImage(x, y, w, h, bitmap);
+  if (jpgScale == 1) {
+    displays.tft().pushImage(x, y, w, h, bitmap);
+    return true;
+  }
+  static uint16_t line[TFT_WIDTH];
+  const uint8_t s = jpgScale;
+  for (uint16_t row = 0; row < h; row++) {
+    uint16_t n = 0;
+    for (uint16_t col = 0; col < w && n + s <= TFT_WIDTH; col++)
+      for (uint8_t k = 0; k < s; k++) line[n++] = bitmap[row * w + col];
+    const int16_t dx = jpgX0 + (x - jpgX0) * s, dy = jpgY0 + (y + row - jpgY0) * s;
+    for (uint8_t k = 0; k < s; k++) displays.tft().pushImage(dx, dy + k, n, 1, line);
+  }
   return true;
 }
 
@@ -64,6 +81,22 @@ bool Displays::drawJpg(uint8_t index, const char* path) {
   const JRESULT r = TJpgDec.drawFsJpg(0, 0, path, LittleFS);
   select(-1);
   if (r != JDR_OK) log_w("jpg %s -> %d", path, (int)r);
+  return r == JDR_OK;
+}
+
+bool Displays::drawJpgCentered(uint8_t index, const char* path, uint8_t scale) {
+  if (index >= board::kNumDisplays || !LittleFS.exists(path)) return false;
+  uint16_t w = 0, h = 0;
+  if (TJpgDec.getFsJpgSize(&w, &h, path, LittleFS) != JDR_OK) return false;
+  while (scale > 1 && (w * scale > TFT_WIDTH || h * scale > TFT_HEIGHT)) scale--;
+  select(index);
+  tft_.fillScreen(TFT_BLACK);
+  jpgScale = scale;
+  jpgX0 = (TFT_WIDTH - w * scale) / 2;
+  jpgY0 = (TFT_HEIGHT - h * scale) / 2;
+  const JRESULT r = TJpgDec.drawFsJpg(jpgX0, jpgY0, path, LittleFS);
+  jpgScale = 1;
+  select(-1);
   return r == JDR_OK;
 }
 

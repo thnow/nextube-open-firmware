@@ -50,6 +50,18 @@ Set an admin password and choose your Wi-Fi network below.</div>
 <label>LED brightness <span id="ledBrVal"></span></label><input type="range" id="ledBr" min="0" max="100">
 <div class="msg" id="ledMsg"></div></section>
 
+<section id="climateCard"><h2>Temperature &amp; humidity</h2>
+<div class="kv"><div>Now</div><div id="clNow">-</div><div>Sensor raw</div><div id="clRaw">-</div></div>
+<small>The sensor sits inside the warm case. Compare with a good thermometer/hygrometer once the
+clock has been running for half an hour, and enter the differences.</small>
+<div class="row"><div><label>Temperature correction (°C)</label><input type="text" id="clOffset" inputmode="decimal" placeholder="-2.0"></div>
+<div><label>Humidity correction (%)</label><input type="text" id="clHumOffset" inputmode="decimal" placeholder="0"></div></div>
+<label><input type="checkbox" id="clF"> Fahrenheit</label>
+<label><input type="checkbox" id="clShow"> Show on the displays</label>
+<div class="row"><div><label>every (seconds)</label><input type="text" id="clEvery" inputmode="numeric"></div>
+<div><label>for (seconds)</label><input type="text" id="clDur" inputmode="numeric"></div></div>
+<button id="clSave">Save</button><div class="msg" id="clMsg"></div></section>
+
 <section><h2>Night mode</h2>
 <label><input type="checkbox" id="nightOn"> Dim the clock at night</label>
 <div class="row"><div><label>From</label><input type="time" id="nightStart"></div><div><label>To</label><input type="time" id="nightEnd"></div></div>
@@ -135,9 +147,11 @@ function renderStatus(){
    ['IP',w.ip||'-'],['Firmware',`${s.version} (${s.build})`],['Slot',s.slot],
    ['Uptime',Math.floor(s.uptime_s/3600)+' h '+Math.floor(s.uptime_s/60)%60+' min']];
   if(s.ap&&s.ap.active)rows.push(['Setup Wi-Fi',s.ap.ssid]);
+  if(s.climate){$('#clNow').textContent=fmtT(+s.climate.temperature)+' · '+s.climate.humidity+' %';$('#clRaw').textContent=s.climate.raw_temperature+' °C · '+s.climate.raw_humidity+' %';rows.splice(1,0,['Climate',fmtT(+s.climate.temperature)+' · '+s.climate.humidity+' %'])}
   if(s.displays_off)rows.push(['Displays','off (touch a pad)']);else if(s.night_active)rows.push(['Night mode','active']);
   $('#status').innerHTML=rows.map(r=>`<div>${r[0]}</div><div>${String(r[1]).replace(/</g,'&lt;')}</div>`).join('');
 }
+const fmtT=c=>S.climate&&S.climate.fahrenheit?(c*9/5+32).toFixed(1)+' °F':c.toFixed(1)+' °C';
 async function loadStatus(){ST=await api('/api/status');renderStatus();return ST}
 async function loadSettings(){
   S=await api('/api/settings');
@@ -148,6 +162,8 @@ async function loadSettings(){
   const lc=$('#ledColors');lc.innerHTML='';
   L.colors.forEach((c,i)=>{const e=document.createElement('input');e.type='color';e.value=c;e.oninput=sendColors;lc.appendChild(e)});
   show($('#ledColorBox'),L.mode==='static'||L.mode==='breath');
+  const C=S.climate;show($('#climateCard'),C.present);$('#clOffset').value=C.temp_offset;$('#clHumOffset').value=C.hum_offset;$('#clF').checked=C.fahrenheit;
+  $('#clShow').checked=C.show;$('#clEvery').value=C.every;$('#clDur').value=C.duration;
   const N=S.night;$('#nightOn').checked=N.enabled;$('#nightStart').value=N.start;$('#nightEnd').value=N.end;
   $('#nightBr').value=N.brightness;$('#nightBrVal').textContent=N.brightness+' %';$('#nightLeds').checked=N.leds_off;
 }
@@ -182,6 +198,7 @@ $('#ledMode').onchange=e=>{show($('#ledColorBox'),e.target.value==='static'||e.t
 $('#ledSame').onclick=e=>{e.preventDefault();const all=[...document.querySelectorAll('#ledColors input')];all.forEach(x=>x.value=all[0].value);sendColors()};
 let lbT;$('#ledBr').oninput=e=>{$('#ledBrVal').textContent=e.target.value+' %';clearTimeout(lbT);lbT=setTimeout(()=>setLeds({brightness:+e.target.value},false),120)};
 $('#ledBr').onchange=e=>{clearTimeout(lbT);setLeds({brightness:+e.target.value},true)};
+$('#clSave').onclick=async()=>{try{const r=await api('/api/settings',{climate:{temp_offset:parseFloat($('#clOffset').value.replace(',','.'))||0,hum_offset:parseFloat($('#clHumOffset').value.replace(',','.'))||0,fahrenheit:$('#clF').checked,show:$('#clShow').checked,every:+$('#clEvery').value,duration:+$('#clDur').value}});S.climate=r.climate;msg('#clMsg','Saved.','ok');loadStatus()}catch(e){msg('#clMsg','Error: '+e.message,'err')}};
 $('#nightBr').oninput=e=>$('#nightBrVal').textContent=e.target.value+' %';
 $('#nightSave').onclick=async()=>{try{const r=await api('/api/settings',{night:{enabled:$('#nightOn').checked,start:$('#nightStart').value,end:$('#nightEnd').value,brightness:+$('#nightBr').value,leds_off:$('#nightLeds').checked}});S.night=r.night;msg('#nightMsg','Saved.','ok');loadStatus()}catch(e){msg('#nightMsg','Error: '+e.message,'err')}};
 $('#tzSel').onchange=e=>show($('#tzCustomBox'),e.target.value==='__custom');

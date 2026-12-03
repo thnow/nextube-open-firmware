@@ -15,6 +15,7 @@
 #include "ota.h"
 #include "power.h"
 #include "board.h"
+#include "climate.h"
 #include "settings.h"
 #include "timekeeping.h"
 #include "touch.h"
@@ -195,6 +196,12 @@ void handleStatus() {
     w["ip"] = WiFi.localIP().toString();
     w["rssi"] = WiFi.RSSI();
   }
+  if (climate::valid()) {
+    doc["climate"]["temperature"] = serialized(String(climate::temperature(), 1));
+    doc["climate"]["humidity"] = serialized(String(climate::humidity(), 1));
+    doc["climate"]["raw_temperature"] = serialized(String(climate::rawTemperature(), 2));
+    doc["climate"]["raw_humidity"] = serialized(String(climate::rawHumidity(), 1));
+  }
   doc["night_active"] = power::nightActive();
   doc["displays_off"] = power::displaysOff();
   doc["ap"]["active"] = net::apActive();
@@ -221,6 +228,14 @@ void fillSettings(JsonDocument& doc) {
     snprintf(hex, sizeof(hex), "#%02x%02x%02x", c[0], c[1], c[2]);
     l["colors"].add(hex);
   }
+  JsonObject cl = doc["climate"].to<JsonObject>();
+  cl["temp_offset"] = serialized(String(settings.tempOffset, 1));
+  cl["hum_offset"] = serialized(String(settings.humOffset, 1));
+  cl["fahrenheit"] = settings.fahrenheit;
+  cl["show"] = settings.climateShow;
+  cl["every"] = settings.climateEvery;
+  cl["duration"] = settings.climateDuration;
+  cl["present"] = climate::present();
   JsonObject n = doc["night"].to<JsonObject>();
   char hhmm[6];
   n["enabled"] = settings.nightEnabled;
@@ -262,59 +277,80 @@ void handlePostSettings() {
   if (!requireAuth()) return;
   JsonDocument in;
   if (!parseBody(in)) return;
+  // Apply to a copy: a request with any invalid field changes nothing.
+  Settings next = settings;
 
   if (in["theme"].is<const char*>()) {
     const String th = in["theme"].as<const char*>();
     if (!settings.themeExists(th)) return sendError(400, "unknown_theme");
-    settings.theme = th;
+    next.theme = th;
   }
-  if (in["hour24"].is<bool>()) settings.hour24 = in["hour24"];
-  if (in["brightness"].is<int>()) settings.brightness = constrain(in["brightness"].as<int>(), 0, 100);
+  if (in["hour24"].is<bool>()) next.hour24 = in["hour24"];
+  if (in["brightness"].is<int>()) next.brightness = constrain(in["brightness"].as<int>(), 0, 100);
   if (!in["tz"].isNull()) {
     if (!validHostOrTz(in["tz"])) return sendError(400, "bad_tz");
-    settings.tz = in["tz"].as<const char*>();
-    settings.tzName = in["tz_name"] | "";
+    next.tz = in["tz"].as<const char*>();
+    next.tzName = in["tz_name"] | "";
   }
   if (in["ntp"].is<JsonArray>()) {
     const char* a = in["ntp"][0];
     const char* b = in["ntp"][1] | "";
     if (!validHostOrTz(a) || strlen(b) >= 64) return sendError(400, "bad_ntp");
-    settings.ntp1 = a;
-    settings.ntp2 = *b ? b : a;
+    next.ntp1 = a;
+    next.ntp2 = *b ? b : a;
   }
   if (in["leds"].is<JsonObject>()) {
     JsonObject l = in["leds"];
     if (l["mode"].is<const char*>()) {
       const String m = l["mode"].as<const char*>();
       if (!Settings::validLedMode(m)) return sendError(400, "bad_led_mode");
-      settings.ledMode = m;
+      next.ledMode = m;
     }
-    if (l["brightness"].is<int>()) settings.ledBrightness = constrain(l["brightness"].as<int>(), 0, 100);
+    if (l["brightness"].is<int>()) next.ledBrightness = constrain(l["brightness"].as<int>(), 0, 100);
     if (l["colors"].is<JsonArray>()) {
       uint8_t c[6][3];
-      memcpy(c, settings.ledColors, sizeof(c));
+      memcpy(c, next.ledColors, sizeof(c));
       JsonArray arr = l["colors"];
       for (size_t i = 0; i < 6 && i < arr.size(); i++)
         if (!parseHexColor(arr[i], c[i])) return sendError(400, "bad_color");
-      memcpy(settings.ledColors, c, sizeof(c));
+      memcpy(next.ledColors, c, sizeof(c));
     }
+  }
+  if (in["climate"].is<JsonObject>()) {
+    JsonObject c = in["climate"];
+    if (!c["temp_offset"].isNull()) {
+      const float o = c["temp_offset"].as<float>();
+      if (!c["temp_offset"].is<float>() || !(o >= -20 && o <= 20)) return sendError(400, "bad_offset");
+      next.tempOffset = roundf(o * 10) / 10;
+    }
+    if (!c["hum_offset"].isNull()) {
+      const float o = c["hum_offset"].as<float>();
+      if (!c["hum_offset"].is<float>() || !(o >= -30 && o <= 30)) return sendError(400, "bad_offset");
+      next.humOffset = roundf(o * 10) / 10;
+    }
+    if (c["fahrenheit"].is<bool>()) next.fahrenheit = c["fahrenheit"];
+    if (c["show"].is<bool>()) next.climateShow = c["show"];
+    if (c["every"].is<int>()) next.climateEvery = constrain(c["every"].as<int>(), 10, 3600);
+    if (c["duration"].is<int>()) next.climateDuration = constrain(c["duration"].as<int>(), 2, 60);
+    if (next.climateDuration >= next.climateEvery) return sendError(400, "duration_too_long");
   }
   if (in["night"].is<JsonObject>()) {
     JsonObject n = in["night"];
-    if (n["enabled"].is<bool>()) settings.nightEnabled = n["enabled"];
+    if (n["enabled"].is<bool>()) next.nightEnabled = n["enabled"];
     if (!n["start"].isNull() || !n["end"].isNull()) {
       const int s = parseTime(n["start"] | ""), e = parseTime(n["end"] | "");
       if (s < 0 || e < 0) return sendError(400, "bad_time");
-      settings.nightStart = s;
-      settings.nightEnd = e;
+      next.nightStart = s;
+      next.nightEnd = e;
     }
-    if (n["brightness"].is<int>()) settings.nightBrightness = constrain(n["brightness"].as<int>(), 0, 100);
-    if (n["leds_off"].is<bool>()) settings.nightLedsOff = n["leds_off"];
+    if (n["brightness"].is<int>()) next.nightBrightness = constrain(n["brightness"].as<int>(), 0, 100);
+    if (n["leds_off"].is<bool>()) next.nightLedsOff = n["leds_off"];
   }
   // Brightness previews are not persisted on every slider move.
   const bool persist = in["save"] | true;
+  next.changed();
+  settings = next;
   if (persist && !settings.save()) return sendError(500, "save_failed");
-  settings.changed();
 
   JsonDocument out;
   fillSettings(out);

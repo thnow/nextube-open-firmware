@@ -66,6 +66,7 @@ void Settings::load() {
     const char* mode = stock["backlight_mode"] | "Solid";
     ledMode = !on ? "off" : strcmp(mode, "Breath") == 0 ? "breath" : "static";
     ledBrightness = constrain(stock["led_brightness"] | 60, 0, 100);
+    fahrenheit = strcmp(stock["temperature_formate"] | "Celsius", "Fahrenheit") == 0;
     readColors(stock["backlight_RGB"], ledColors);
   } else {
     log_w("no /config.json");
@@ -97,6 +98,14 @@ void Settings::load() {
       if (e >= 0) nightEnd = e;
       nightBrightness = constrain(own["night"]["brightness"] | (int)nightBrightness, 0, 100);
       nightLedsOff = own["night"]["leds_off"] | true;
+    }
+    if (own["climate"].is<JsonObject>()) {
+      tempOffset = constrain(own["climate"]["temp_offset"] | 0.0f, -20.0f, 20.0f);
+      humOffset = constrain(own["climate"]["hum_offset"] | 0.0f, -30.0f, 30.0f);
+      fahrenheit = own["climate"]["fahrenheit"] | fahrenheit;
+      climateShow = own["climate"]["show"] | false;
+      climateEvery = constrain(own["climate"]["every"] | 60, 10, 3600);
+      climateDuration = constrain(own["climate"]["duration"] | 6, 2, 60);
     }
     adminSalt = own["admin"]["salt"] | "";
     adminHash = own["admin"]["hash"] | "";
@@ -135,6 +144,12 @@ bool Settings::save() {
   doc["night"]["end"] = fmtHhMm(nightEnd);
   doc["night"]["brightness"] = nightBrightness;
   doc["night"]["leds_off"] = nightLedsOff;
+  doc["climate"]["temp_offset"] = serialized(String(tempOffset, 1));
+  doc["climate"]["hum_offset"] = serialized(String(humOffset, 1));
+  doc["climate"]["fahrenheit"] = fahrenheit;
+  doc["climate"]["show"] = climateShow;
+  doc["climate"]["every"] = climateEvery;
+  doc["climate"]["duration"] = climateDuration;
   if (hasAdminPassword()) {
     doc["admin"]["salt"] = adminSalt;
     doc["admin"]["hash"] = adminHash;

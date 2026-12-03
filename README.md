@@ -29,6 +29,7 @@ at any time.
 - [Building and flashing this firmware](#building-and-flashing-this-firmware)
 - [First setup and web UI](#first-setup-and-web-ui)
 - [Touch pads, LEDs and night mode](#touch-pads-leds-and-night-mode)
+- [Temperature and humidity](#temperature-and-humidity)
 - [Updates over Wi-Fi (OTA)](#updates-over-wi-fi-ota)
 - [Configuration](#configuration)
 - [Switching between stock and open firmware](#switching-between-stock-and-open-firmware)
@@ -286,6 +287,8 @@ The stock firmware, NVS and the filesystem are untouched.
 - Web UI with password, Wi-Fi setup access point with captive portal
 - Touch pads (theme, brightness, LEDs, displays off, setup Wi-Fi), RGB LED
   effects, night mode
+- Temperature and humidity (SHT30) with calibration, shown on the displays at
+  an adjustable interval
 - OTA updates (browser upload or `pio`) with automatic rollback
 - mDNS: `http://nextube.local/`
 
@@ -330,6 +333,7 @@ Open `http://nextube.local/` (or the IP address). User name `admin`.
 - Clock: theme, 12/24 h, brightness (live preview)
 - LEDs: effect, colour per LED, brightness
 - Night mode: time window, display brightness at night, LEDs off
+- Temperature & humidity: current values, calibration, °C/°F, display interval
 - Time: time zone (preselected from your browser) or any POSIX TZ string, NTP servers
 - Wi-Fi: scan and connect
 - Firmware update: upload a `firmware.bin`; it runs on trial with rollback
@@ -356,9 +360,9 @@ Basic auth as above.
 
 | Method | Path | |
 |---|---|---|
-| GET | `/api/status` | time, Wi-Fi, AP, version, slot, uptime |
-| GET | `/api/settings` | theme (+ list of themes), `hour24`, `brightness`, `tz`, `tz_name`, `ntp`, `leds` (`mode`, `brightness`, `colors` as `#rrggbb`), `night` (`enabled`, `start`, `end` as `HH:MM`, `brightness`, `leds_off`) |
-| POST | `/api/settings` | any subset of the above; `"save": false` applies without saving (brightness preview) |
+| GET | `/api/status` | time, Wi-Fi, AP, version, slot, uptime, `climate` (corrected and raw temperature/humidity) |
+| GET | `/api/settings` | theme (+ list of themes), `hour24`, `brightness`, `tz`, `tz_name`, `ntp`, `leds` (`mode`, `brightness`, `colors` as `#rrggbb`), `night` (`enabled`, `start`, `end` as `HH:MM`, `brightness`, `leds_off`), `climate` (`temp_offset`, `hum_offset`, `fahrenheit`, `show`, `every`, `duration`) |
+| POST | `/api/settings` | any subset of the above; `"save": false` applies without saving (brightness preview). All or nothing: if any field is invalid, nothing changes. |
 | GET | `/api/wifi/scan` | `{"scanning":true}` while a scan runs, then `{"networks":[…]}` |
 | POST | `/api/wifi` | `{"ssid","password"}`: save and connect |
 | POST | `/api/password` | `{"password"}`: set or change the admin password (min. 8 characters) |
@@ -429,6 +433,31 @@ over the stock settings (`backlight_onoff`, `backlight_mode`, `backlight_RGB`,
 Between two times (the window may wrap past midnight) the displays use their
 own brightness (0 = off), and the LEDs can go dark. It only takes effect once
 the time is known (RTC or NTP).
+
+---
+
+## Temperature and humidity
+
+An SHT30 on the I2C bus (address 0x44, or 0x45 on some boards) is read every
+5 s (single shot, high repeatability, CRC checked).
+
+**Calibration.** The sensor sits inside the case, next to the ESP32 and the
+backlights, so it reads warm. On the author's device the reading was 1.9 °C
+too high once the case had warmed up (the case was already warm, so readings
+were stable a few minutes after a restart). Compare with a good reference
+after the clock has been running for a while, then set:
+
+- **Temperature correction**: reference minus displayed raw value, e.g. `-1.9`.
+- **Humidity correction**: the relative humidity is first recomputed for the
+  corrected temperature (same absolute humidity, Magnus formula). Raw 37.6 %
+  at 25.0 °C becomes 42.2 % at 23.1 °C. Compare that with the reference
+  (40.5 % here, so `-1.7`).
+
+**Display.** Optional, every N seconds for M seconds (default 60/6, phase
+shifted so it doesn't hide the minute change). Uses the theme's big digits and
+its `MutiInfo` symbols: `[T][T][°C] [H][H][%]`. The % symbol is only 13×36
+pixels, so it is enlarged three times. Themes without `MutiInfo` (Custom*)
+fall back to plain text.
 
 ---
 
@@ -549,7 +578,8 @@ Notes:
 - [x] Wi-Fi setup without the stock firmware (setup AP, QR code, captive portal)
 - [ ] Theme upload and custom themes through the web UI
 - [x] Touch pads, WS2812 LED effects, night mode
-- [ ] SHT30 temperature/humidity, weather
+- [x] SHT30 temperature/humidity with calibration and display
+- [ ] Weather
 - [ ] MQTT / Home Assistant integration
 - [ ] Optional HTTPS
 

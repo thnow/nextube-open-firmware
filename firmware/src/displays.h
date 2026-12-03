@@ -14,6 +14,10 @@ class Displays {
 
   // Simple text fallback (e.g. status messages, missing theme files).
   void drawText(uint8_t index, const char* text, uint16_t fg = TFT_WHITE, uint16_t bg = TFT_BLACK);
+  // Draw a (small) JPEG centred on a black panel, optionally enlarged by an
+  // integer factor (reduced automatically until it fits).
+  bool drawJpgCentered(uint8_t index, const char* path, uint8_t scale = 1);
+
   // Up to three centred lines; each uses the largest font that fits.
   void drawLines(uint8_t index, const char* l1, const char* l2 = nullptr, const char* l3 = nullptr,
                  uint16_t fg = TFT_WHITE);

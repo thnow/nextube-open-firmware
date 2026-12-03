@@ -35,6 +35,15 @@ struct Settings {
   uint8_t nightBrightness = 5;
   bool nightLedsOff = true;
 
+  // Climate (SHT30): correction and the temperature/humidity screen, shown
+  // for climateDuration seconds every climateEvery seconds.
+  float tempOffset = 0;  // added to the measured temperature, degrees C
+  float humOffset = 0;   // added to the (temperature-corrected) humidity, % RH
+  bool fahrenheit = false;
+  bool climateShow = false;
+  uint16_t climateEvery = 60;
+  uint8_t climateDuration = 6;
+
   // Web UI admin password: PBKDF2-HMAC-SHA256, hex. Empty = not set yet.
   String adminSalt;
   String adminHash;
