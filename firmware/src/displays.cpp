@@ -156,6 +156,32 @@ bool Displays::drawQr(uint8_t index, const char* text) {
   return ok;
 }
 
+void Displays::drawColon(uint8_t index, bool on, uint16_t color) {
+  if (index >= board::kNumDisplays) return;
+  select(index);
+  tft_.fillScreen(TFT_BLACK);
+  if (on) {
+    tft_.fillCircle(TFT_WIDTH / 2, TFT_HEIGHT / 2 - 22, 7, color);
+    tft_.fillCircle(TFT_WIDTH / 2, TFT_HEIGHT / 2 + 22, 7, color);
+  }
+  select(-1);
+}
+
+void Displays::push(uint8_t index, TFT_eSprite& sprite) {
+  if (index >= board::kNumDisplays) return;
+  select(index);
+  sprite.pushSprite(0, 0);
+  select(-1);
+}
+
+bool Displays::decodeJpg(const char* path, JpgSink sink) {
+  if (!LittleFS.exists(path)) return false;
+  TJpgDec.setCallback(sink);
+  const JRESULT r = TJpgDec.drawFsJpg(0, 0, path, LittleFS);
+  TJpgDec.setCallback(jpgOutput);
+  return r == JDR_OK;
+}
+
 void Displays::fill(uint8_t index, uint16_t color) {
   if (index >= board::kNumDisplays) return;
   select(index);

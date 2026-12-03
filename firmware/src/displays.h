@@ -23,6 +23,13 @@ class Displays {
                  uint16_t fg = TFT_WHITE);
   // QR code (black on white), as large as fits the panel width.
   bool drawQr(uint8_t index, const char* text);
+  // Fallback colon (two dots) for themes without AMPM/colon.jpg.
+  void drawColon(uint8_t index, bool on, uint16_t color = TFT_LIGHTGREY);
+  // Copy a full-panel sprite onto one panel.
+  void push(uint8_t index, TFT_eSprite& sprite);
+  // Decode a JPEG into a callback instead of a panel (e.g. to read colours).
+  using JpgSink = bool (*)(int16_t x, int16_t y, uint16_t w, uint16_t h, uint16_t* bitmap);
+  bool decodeJpg(const char* path, JpgSink sink);
   void fill(uint8_t index, uint16_t color);
   void fillAll(uint16_t color);
 

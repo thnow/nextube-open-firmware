@@ -26,6 +26,8 @@ bool remove(const String& name, String& error);
 
 // Path of a digit inside a custom theme (for the upload).
 String digitPath(const String& name, uint8_t digit);
+// AMPM/colon.jpg and AMPM/blank.jpg (used by the "hhmm" clock layout)
+String ampmPath(const String& name, const String& which);
 // True if `name` is a custom theme the web UI may write to.
 bool writable(const String& name);
 

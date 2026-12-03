@@ -9,6 +9,7 @@
 #include "board.h"
 #include "climate.h"
 #include "displays.h"
+#include "funpanel.h"
 #include "leds.h"
 #include "mqtt.h"
 #include "net.h"
@@ -24,6 +25,8 @@
 static constexpr const char* kHostname = "nextube";
 
 static int8_t shown[board::kNumDisplays];  // digit currently on each panel, -1 = unknown
+// Codes in shown[] besides the digits 0-9:
+static constexpr int8_t kColon = 10, kBlank = 11, kFun = 12;
 
 static void showDigit(uint8_t panel, uint8_t digit) {
   if (shown[panel] == digit) return;
@@ -33,6 +36,18 @@ static void showDigit(uint8_t panel, uint8_t digit) {
   }
   shown[panel] = digit;
 }
+
+// The theme's own colon / empty-tube images (all stock themes have them).
+static void showColon(uint8_t panel, bool on) {
+  const int8_t code = on ? kColon : kBlank;
+  if (shown[panel] == code) return;
+  const String path = String(Settings::kThemesDir) + "/" + settings.theme + "/AMPM/" + (on ? "colon.jpg" : "blank.jpg");
+  if (!displays.drawJpg(panel, path.c_str())) displays.drawColon(panel, on);
+  shown[panel] = code;
+}
+
+// "hhmm" layout, or a pushed message that needs the sixth panel.
+static bool hhmmLayout() { return settings.layout == "hhmm" || funpanel::hasMessage(); }
 
 static void showStatus(const char* msg) {
   // Spread a short status word over the panels, one character each.
@@ -100,6 +115,15 @@ static void drawClock() {
   if (!settings.hour24) {
     h %= 12;
     if (h == 0) h = 12;
+  }
+  if (hhmmLayout()) {
+    // [H][H][:][M][M][fun]; the fun panel is drawn from loop()
+    showDigit(0, h / 10);
+    showDigit(1, h % 10);
+    showColon(2, !settings.colonBlink || lt.tm_sec % 2 == 0);
+    showDigit(3, lt.tm_min / 10);
+    showDigit(4, lt.tm_min % 10);
+    return;
   }
   const uint8_t d[6] = {uint8_t(h / 10), uint8_t(h % 10), uint8_t(lt.tm_min / 10),
                         uint8_t(lt.tm_min % 10), uint8_t(lt.tm_sec / 10), uint8_t(lt.tm_sec % 10)};
@@ -288,6 +312,15 @@ void loop() {
   if (timekeeping::valid() && now != lastDrawn) {
     lastDrawn = now;
     drawClock();
+  }
+  if (timekeeping::valid() && hhmmLayout()) {
+    if (shown[5] != kFun) {
+      funpanel::invalidate();
+      shown[5] = kFun;
+    }
+    struct tm lt;
+    localtime_r(&now, &lt);
+    funpanel::loop(5, lt, power::level() == 0);
   }
   delay(5);
 }

@@ -14,6 +14,8 @@ main{max-width:640px;margin:auto;padding:16px}h1{font-size:22px;margin:4px 0 16p
 h2{font-size:16px;margin:0 0 12px}section{background:var(--card);border-radius:10px;padding:16px;margin-bottom:14px}
 label{display:block;margin:10px 0 4px;color:var(--mut);font-size:13px}
 input,select,button{font:inherit;color:inherit}input[type=text],input[type=password],select{width:100%;padding:9px;border-radius:7px;border:1px solid #3a3a3a;background:#151515}
+textarea{width:100%;padding:9px;border-radius:7px;border:1px solid #3a3a3a;background:#151515;font:inherit;color:inherit;resize:vertical}
+input[type=number]{width:100%;padding:9px;border-radius:7px;border:1px solid #3a3a3a;background:#151515}
 input[type=range]{width:100%}input[type=color]{width:100%;height:38px;padding:2px;border:1px solid #3a3a3a;border-radius:7px;background:#151515}input[type=time]{width:100%;padding:8px;border-radius:7px;border:1px solid #3a3a3a;background:#151515;color:inherit}a{color:var(--acc)}button{background:var(--acc);color:#111;border:0;border-radius:7px;padding:9px 16px;margin-top:12px;cursor:pointer;font-weight:600}
 button.sec{background:#333;color:var(--fg)}button:disabled{opacity:.5}
 .row{display:flex;gap:10px;align-items:center}.row>*{flex:1}.msg{margin-top:10px;font-size:14px;min-height:1em}
@@ -42,6 +44,26 @@ Set an admin password and choose your Wi-Fi network below.</div>
 <label><input type="checkbox" id="hour24"> 24-hour format</label>
 <label>Brightness <span id="brVal"></span></label><input type="range" id="brightness" min="0" max="100">
 <div class="msg" id="clockMsg"></div></section>
+
+<section><h2>Clock face</h2>
+<label>Layout</label><select id="layout"><option value="hhmmss">HH MM SS (six digits)</option><option value="hhmm">HH : MM + fun panel</option></select>
+<div id="layoutBox" class="hidden">
+<label><input type="checkbox" id="colonBlink"> Blinking colon</label>
+<label>Sixth panel</label><select id="panel6"><option value="fun">Little animation and a friendly message</option><option value="text">Message only</option><option value="off">Off</option></select>
+<label>Colours</label><select id="funColors"><option value="theme">Match the clock theme</option><option value="own">Colourful</option></select>
+<div class="row"><div><label>Language</label><select id="funLang"><option value="en">English</option><option value="de">Deutsch</option></select></div>
+<div><label>New message every (min)</label><input type="number" id="funEvery" min="1" max="60"></div></div>
+<label>Your own messages <small>(one per line, about 20 characters fit nicely; <b>|</b> forces a line break)</small></label>
+<textarea id="funMsgs" rows="4" placeholder="Hello Anna!&#10;Plants need water"></textarea>
+<label>Special days <small>(one per line: <b>MM-DD text</b>, shown all day with a cake)</small></label>
+<textarea id="funDates" rows="3" placeholder="12-03 Happy birthday!"></textarea>
+<button id="layoutSave">Save</button><div class="msg" id="layoutMsg"></div>
+<label>Now on the panel</label><div id="funNow"><small>-</small></div>
+</div>
+<label>Send a message</label><div class="row"><input type="text" id="msgText" maxlength="64" placeholder="Dinner is ready!">
+<button class="sec" id="msgSend" style="flex:0 0 auto;margin:0">Show</button></div>
+<small>Shown for 10 minutes on the sixth panel (switches to HH : MM meanwhile). Also via MQTT: <code>&lt;base&gt;/message/set</code>.</small>
+<div class="msg" id="msgMsg"></div></section>
 
 <section id="themeCard"><h2>Custom themes</h2>
 <small>Make your own digits. The images are prepared in this browser (80×160 JPEG) and stored on the Nextube.
@@ -193,6 +215,7 @@ function renderStatus(){
   if(s.ap&&s.ap.active)rows.push(['Setup Wi-Fi',s.ap.ssid]);
   if(s.climate){$('#clNow').textContent=fmtT(+s.climate.temperature)+' · '+s.climate.humidity+' %';$('#clRaw').textContent=s.climate.raw_temperature+' °C · '+s.climate.raw_humidity+' %';rows.splice(1,0,['Climate',fmtT(+s.climate.temperature)+' · '+s.climate.humidity+' %'])}
   if(s.mqtt){$('#mqState').textContent=!s.mqtt.enabled?'disabled':s.mqtt.connected?'connected · '+s.mqtt.topic:(s.mqtt.error||'connecting…')}
+  if(s.fun)$('#funNow').textContent=s.fun.text||'-';
   if(s.displays_off)rows.push(['Displays','off (touch a pad)']);else if(s.night_active)rows.push(['Night mode','active']);
   $('#status').innerHTML=rows.map(r=>`<div>${r[0]}</div><div>${String(r[1]).replace(/</g,'&lt;')}</div>`).join('');
 }
@@ -211,6 +234,8 @@ async function loadSettings(){
   $('#clShow').checked=C.show;$('#clEvery').value=C.every;$('#clDur').value=C.duration;
   const M=S.mqtt;$('#mqOn').checked=M.enabled;$('#mqHost').value=M.host;$('#mqPort').value=M.port;$('#mqUser').value=M.user;
   $('#mqPass').value='';$('#mqPass').placeholder=M.password_set?'(unchanged)':'';$('#mqBase').value=M.base;$('#mqDisc').checked=M.discovery;
+  const Y=S.layout;$('#layout').value=Y.mode;$('#colonBlink').checked=Y.colon_blink;$('#panel6').value=Y.panel6;$('#funColors').value=Y.colors;$('#funLang').value=Y.lang;
+  $('#funEvery').value=Y.every;$('#funMsgs').value=Y.messages;$('#funDates').value=Y.dates;show($('#layoutBox'),Y.mode==='hhmm');
   const N=S.night;$('#nightOn').checked=N.enabled;$('#nightStart').value=N.start;$('#nightEnd').value=N.end;
   $('#nightBr').value=N.brightness;$('#nightBrVal').textContent=N.brightness+' %';$('#nightLeds').checked=N.leds_off;
 }
@@ -251,6 +276,11 @@ $('#mqSave').onclick=async()=>{const m={enabled:$('#mqOn').checked,host:$('#mqHo
   if($('#mqPass').value)m.password=$('#mqPass').value;
   try{const r=await api('/api/settings',{mqtt:m});S.mqtt=r.mqtt;$('#mqPass').value='';$('#mqPass').placeholder=r.mqtt.password_set?'(unchanged)':'';
     msg('#mqMsg','Saved. Connecting…','ok');setTimeout(loadStatus,3000)}catch(e){msg('#mqMsg','Error: '+e.message,'err')}};
+$('#layout').onchange=async e=>{show($('#layoutBox'),e.target.value==='hhmm');try{const r=await api('/api/settings',{layout:{mode:e.target.value}});S.layout=r.layout;msg('#layoutMsg','Saved.','ok')}catch(err){msg('#layoutMsg','Error: '+err.message,'err')}};
+$('#layoutSave').onclick=async()=>{try{const r=await api('/api/settings',{layout:{colon_blink:$('#colonBlink').checked,panel6:$('#panel6').value,colors:$('#funColors').value,lang:$('#funLang').value,
+  every:+$('#funEvery').value||5,messages:$('#funMsgs').value.replace(/\r/g,''),dates:$('#funDates').value.replace(/\r/g,'')}});S.layout=r.layout;msg('#layoutMsg','Saved.','ok');setTimeout(loadStatus,500)}
+  catch(e){msg('#layoutMsg','Error: '+(e.message==='bad_dates'?'special days must look like "12-03 text"':e.message==='bad_messages'?'too many or too long lines':e.message),'err')}};
+$('#msgSend').onclick=async()=>{try{await api('/api/message',{text:$('#msgText').value.trim(),minutes:10});msg('#msgMsg',$('#msgText').value.trim()?'Shown on the clock.':'Cleared.','ok');setTimeout(loadStatus,500)}catch(e){msg('#msgMsg','Error: '+e.message,'err')}};
 $('#nightBr').oninput=e=>$('#nightBrVal').textContent=e.target.value+' %';
 $('#nightSave').onclick=async()=>{try{const r=await api('/api/settings',{night:{enabled:$('#nightOn').checked,start:$('#nightStart').value,end:$('#nightEnd').value,brightness:+$('#nightBr').value,leds_off:$('#nightLeds').checked}});S.night=r.night;msg('#nightMsg','Saved.','ok');loadStatus()}catch(e){msg('#nightMsg','Error: '+e.message,'err')}};
 $('#tzSel').onchange=e=>show($('#tzCustomBox'),e.target.value==='__custom');
@@ -300,6 +330,9 @@ async function waitForReboot(id){
 $('#reboot').onclick=async()=>{if(!confirm('Restart the Nextube?'))return;try{await api('/api/reboot',{});msg('#devMsg','Restarting…','');waitForReboot('#devMsg')}catch(e){msg('#devMsg','Error: '+e.message,'err')}};
 // ---- custom themes ----
 const thCanvas=[];for(let d=0;d<10;d++){const c=document.createElement('canvas');c.width=80;c.height=160;thCanvas.push(c);$('#thPrev').appendChild(c)}
+// colon and empty tube for the HH : MM layout (generated themes only)
+const thExtra={colon:document.createElement('canvas'),blank:document.createElement('canvas')};
+for(const c of Object.values(thExtra)){c.width=80;c.height=160}$('#thPrev').appendChild(thExtra.colon);
 let thMode='gen',thImages=[];
 function thSetMode(m){thMode=m;show($('#thGen'),m==='gen');show($('#thImg'),m==='img');
   $('#thTabGen').className=m==='gen'?'':'sec';$('#thTabImg').className=m==='img'?'':'sec';thRender()}
@@ -322,7 +355,9 @@ function thDrawImg(ctx,img){
   if(fit!=='stretch'){const s=(fit==='cover'?Math.max:Math.min)(80/img.width,160/img.height);w=img.width*s;h=img.height*s;x=(80-w)/2;y=(160-h)/2}
   ctx.imageSmoothingQuality='high';ctx.drawImage(img,x,y,w,h);
 }
-function thRender(){for(let d=0;d<10;d++){const ctx=thCanvas[d].getContext('2d');ctx.save();if(thMode==='gen')thDrawGen(ctx,d);else thDrawImg(ctx,thImages[d]);ctx.restore()}}
+function thRender(){for(let d=0;d<10;d++){const ctx=thCanvas[d].getContext('2d');ctx.save();if(thMode==='gen')thDrawGen(ctx,d);else thDrawImg(ctx,thImages[d]);ctx.restore()}
+  show(thExtra.colon,thMode==='gen');
+  if(thMode==='gen')for(const [k,ch] of [['colon',':'],['blank',' ']]){const ctx=thExtra[k].getContext('2d');ctx.save();thDrawGen(ctx,ch);ctx.restore()}}
 $('#thTabGen').onclick=()=>thSetMode('gen');$('#thTabImg').onclick=()=>thSetMode('img');
 ['thFont','thFontOther','thFg','thGlow','thBg1','thBg2','thSize','thBold','thFrame','thFit','thBar'].forEach(id=>$('#'+id).addEventListener('input',()=>{
   $('#thGlowVal').textContent=$('#thGlow').value;$('#thSizeVal').textContent=$('#thSize').value+' px';thRender()}));
@@ -340,13 +375,14 @@ $('#thCreate').onclick=async()=>{
   const b=$('#thCreate'),p=$('#thProg');b.disabled=true;show(p,true);p.value=0;
   try{
     await api('/api/themes/create',{name});p.value=1;
-    for(const d of [1,2,3,4,5,6,7,8,9,0]){  // 0 last: a theme only counts as complete once 0.jpg exists
-      const fd=new FormData();fd.append('file',await toJpeg(thCanvas[d]),d+'.jpg');
+    const parts=[1,2,3,4,5,6,7,8,9].concat(thMode==='gen'?['colon','blank']:[],[0]);p.max=parts.length+2;
+    for(const d of parts){  // 0 last: a theme only counts as complete once 0.jpg exists
+      const fd=new FormData();fd.append('file',await toJpeg(typeof d==='number'?thCanvas[d]:thExtra[d]),d+'.jpg');
       const r=await fetch(`/api/themes/upload?name=${encodeURIComponent(name)}&digit=${d}`,{method:'POST',headers:{'X-Nextube':'1'},body:fd});
       if(!r.ok){let j={};try{j=await r.json()}catch(e){}throw new Error(`digit ${d}: ${j.error||r.status}`)}
       p.value++;
     }
-    const t=await api('/api/themes/finish',{name,use:$('#thUse').checked});p.value=12;
+    const t=await api('/api/themes/finish',{name,use:$('#thUse').checked});p.value=p.max;
     msg('#thMsg',`Saved "${name}".`+($('#thUse').checked?' It is on the displays now.':''),'ok');renderThemes(t);await loadSettings();
   }catch(e){msg('#thMsg','Error: '+e.message,'err')}
   b.disabled=false;setTimeout(()=>show(p,false),1500);

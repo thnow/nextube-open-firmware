@@ -2,6 +2,8 @@
 
 #include <LittleFS.h>
 
+#include <vector>
+
 #include "settings.h"
 
 namespace themes {
@@ -46,14 +48,16 @@ bool validName(const String& name) {
 bool writable(const String& name) { return validName(name) && LittleFS.exists(markerOf(name)); }
 
 String digitPath(const String& name, uint8_t digit) { return dirOf(name) + "/Numbers/" + String(digit) + ".jpg"; }
+String ampmPath(const String& name, const String& which) { return dirOf(name) + "/AMPM/" + which + ".jpg"; }
 
 bool create(const String& name, String& error) {
   if (!validName(name)) return error = "bad_name", false;
   const String dir = dirOf(name);
   if (LittleFS.exists(dir) && !writable(name)) return error = "name_taken", false;  // stock theme
-  if (!LittleFS.exists(dir)) adjustUsed(3 * kBlock);  // two directories + marker
+  if (!LittleFS.exists(dir)) adjustUsed(4 * kBlock);  // three directories + marker
   LittleFS.mkdir(dir);
   LittleFS.mkdir(dir + "/Numbers");
+  LittleFS.mkdir(dir + "/AMPM");
   File m = LittleFS.open(markerOf(name), "w");
   if (!m) return error = "fs_error", false;
   m.print("created by the Nextube open firmware web UI\n");
@@ -65,19 +69,25 @@ bool create(const String& name, String& error) {
 bool remove(const String& name, String& error) {
   if (!writable(name)) return error = "not_custom", false;
   const String dir = dirOf(name);
-  int64_t freed = 3 * kBlock;
-  for (uint8_t d = 0; d < 10; d++) {
-    File f = LittleFS.open(digitPath(name, d), "r");
+  int64_t freed = 4 * kBlock;
+  std::vector<String> files;
+  for (uint8_t d = 0; d < 10; d++) files.push_back(digitPath(name, d));
+  files.push_back(ampmPath(name, "colon"));
+  files.push_back(ampmPath(name, "blank"));
+  for (const String& p : files) {
+    File f = LittleFS.open(p, "r");
     if (f) {
       freed += blocks(f.size());
       f.close();
     }
-    LittleFS.remove(digitPath(name, d));
+    LittleFS.remove(p);
+    String tmp = p;  // leftovers of an interrupted upload
+    tmp.replace(".jpg", ".tmp");
+    LittleFS.remove(tmp);
   }
   adjustUsed(-freed);
-  // leftovers of an interrupted upload
-  for (uint8_t d = 0; d < 10; d++) LittleFS.remove(dir + "/Numbers/" + String(d) + ".tmp");
   LittleFS.rmdir(dir + "/Numbers");
+  LittleFS.rmdir(dir + "/AMPM");
   LittleFS.remove(markerOf(name));
   LittleFS.rmdir(dir);
   settings.removeTheme(name);

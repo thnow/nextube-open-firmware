@@ -18,6 +18,7 @@
 #include "power.h"
 #include "board.h"
 #include "climate.h"
+#include "funpanel.h"
 #include "settings.h"
 #include "themes.h"
 #include "timekeeping.h"
@@ -226,6 +227,8 @@ void handleStatus() {
   doc["mqtt"]["error"] = mqtt::lastError();
   doc["mqtt"]["topic"] = mqtt::baseTopic();
   doc["displays_off"] = power::displaysOff();
+  doc["fun"]["text"] = funpanel::currentText();
+  doc["fun"]["message"] = funpanel::hasMessage();
   doc["ap"]["active"] = net::apActive();
   doc["ap"]["ssid"] = net::apSsid();
   sendJson(200, doc);
@@ -266,6 +269,15 @@ void fillSettings(JsonDocument& doc) {
   mq["password_set"] = settings.mqttPass.length() > 0;  // never sent back
   mq["base"] = settings.mqttBase;
   mq["discovery"] = settings.mqttDiscovery;
+  JsonObject ly = doc["layout"].to<JsonObject>();
+  ly["mode"] = settings.layout;
+  ly["colon_blink"] = settings.colonBlink;
+  ly["panel6"] = settings.funMode;
+  ly["colors"] = settings.funColors;
+  ly["lang"] = settings.funLang;
+  ly["every"] = settings.funEvery;
+  ly["messages"] = settings.funMessages;
+  ly["dates"] = settings.funDates;
   JsonObject n = doc["night"].to<JsonObject>();
   char hhmm[6];
   n["enabled"] = settings.nightEnabled;
@@ -302,6 +314,38 @@ void handleGetSettings() {
 }
 
 bool validHostOrTz(const char* s) { return s && *s && strlen(s) < 64; }
+
+// Own messages: up to 30 lines of up to 80 bytes (40 characters with umlauts).
+bool validMessages(const String& s) {
+  if (s.length() > 1500) return false;
+  int lines = 0, from = 0;
+  while (from <= (int)s.length()) {
+    int nl = s.indexOf('\n', from);
+    if (nl < 0) nl = s.length();
+    if (nl - from > 80 || ++lines > 30) return false;
+    from = nl + 1;
+  }
+  return true;
+}
+
+// Special days: "MM-DD text" per line, empty lines allowed.
+bool validDates(const String& s) {
+  if (!validMessages(s)) return false;
+  int from = 0;
+  while (from <= (int)s.length()) {
+    int nl = s.indexOf('\n', from);
+    if (nl < 0) nl = s.length();
+    String l = s.substring(from, nl);
+    l.trim();
+    from = nl + 1;
+    if (l.isEmpty()) continue;
+    int m, d;
+    if (l.length() < 7 || l[2] != '-' || l[5] != ' ' || sscanf(l.c_str(), "%d-%d", &m, &d) != 2 || m < 1 ||
+        m > 12 || d < 1 || d > 31)
+      return false;
+  }
+  return true;
+}
 
 void handlePostSettings() {
   if (!requireAuth()) return;
@@ -397,6 +441,41 @@ void handlePostSettings() {
     if (m["discovery"].is<bool>()) next.mqttDiscovery = m["discovery"];
     if (next.mqttEnabled && next.mqttHost.isEmpty()) return sendError(400, "bad_host");
   }
+  if (in["layout"].is<JsonObject>()) {
+    JsonObject l = in["layout"];
+    if (l["mode"].is<const char*>()) {
+      const String v = l["mode"].as<const char*>();
+      if (!Settings::validLayout(v)) return sendError(400, "bad_layout");
+      next.layout = v;
+    }
+    if (l["colon_blink"].is<bool>()) next.colonBlink = l["colon_blink"];
+    if (l["panel6"].is<const char*>()) {
+      const String v = l["panel6"].as<const char*>();
+      if (!Settings::validFunMode(v)) return sendError(400, "bad_panel6");
+      next.funMode = v;
+    }
+    if (l["colors"].is<const char*>()) {
+      const String v = l["colors"].as<const char*>();
+      if (v != "theme" && v != "own") return sendError(400, "bad_colors");
+      next.funColors = v;
+    }
+    if (l["lang"].is<const char*>()) {
+      const String v = l["lang"].as<const char*>();
+      if (v != "en" && v != "de") return sendError(400, "bad_lang");
+      next.funLang = v;
+    }
+    if (l["every"].is<int>()) next.funEvery = constrain(l["every"].as<int>(), 1, 60);
+    if (l["messages"].is<const char*>()) {
+      const String v = l["messages"].as<const char*>();
+      if (!validMessages(v)) return sendError(400, "bad_messages");
+      next.funMessages = v;
+    }
+    if (l["dates"].is<const char*>()) {
+      const String v = l["dates"].as<const char*>();
+      if (!validDates(v)) return sendError(400, "bad_dates");
+      next.funDates = v;
+    }
+  }
   if (in["night"].is<JsonObject>()) {
     JsonObject n = in["night"];
     if (n["enabled"].is<bool>()) next.nightEnabled = n["enabled"];
@@ -484,6 +563,18 @@ void handlePassword() {
   setAdminPassword(pw);
   if (!settings.save()) return sendError(500, "save_failed");
   log_i("admin password %s", "changed");
+  JsonDocument out;
+  out["ok"] = true;
+  sendJson(200, out);
+}
+
+void handleMessage() {
+  if (!requireAuth()) return;
+  JsonDocument in;
+  if (!parseBody(in)) return;
+  const String text = in["text"] | "";
+  if (text.length() > 128) return sendError(400, "too_long");
+  funpanel::showMessage(text, constrain(in["minutes"] | 10, 1, 1440));
   JsonDocument out;
   out["ok"] = true;
   sendJson(200, out);
@@ -580,15 +671,18 @@ void handleThemeUploadData() {
   if (up.status == UPLOAD_FILE_START) {
     themeUploadError = "";
     const String name = server.arg("name");
-    const int digit = server.arg("digit").toInt();
+    const String which = server.arg("digit");  // 0-9, or "colon" / "blank"
+    String target;
+    if (which.length() == 1 && isdigit((unsigned char)which[0])) target = themes::digitPath(name, which[0] - '0');
+    else if (which == "colon" || which == "blank") target = themes::ampmPath(name, which);
     if (!isAuthorized(false)) {
       themeUploadError = "unauthorized";
-    } else if (!themes::writable(name) || server.arg("digit").length() != 1 || digit < 0 || digit > 9) {
+    } else if (!themes::writable(name) || target.isEmpty()) {
       themeUploadError = "bad_target";
     } else if (fsNearlyFull(themes::kMaxJpegBytes)) {
       themeUploadError = "filesystem_full";
     } else {
-      themeUploadTmp = themes::digitPath(name, digit);
+      themeUploadTmp = target;
       themeUploadTmp.replace(".jpg", ".tmp");
       themeUploadFile = LittleFS.open(themeUploadTmp, "w");
       if (!themeUploadFile) themeUploadError = "fs_error";
@@ -775,6 +869,7 @@ void begin() {
   server.on("/api/wifi", HTTP_POST, handleWifi);
   server.on("/api/password", HTTP_POST, handlePassword);
   server.on("/api/reboot", HTTP_POST, handleReboot);
+  server.on("/api/message", HTTP_POST, handleMessage);
   server.on("/api/setup/finish", HTTP_POST, handleFinishSetup);
   server.on("/api/themes", HTTP_GET, handleThemes);
   server.on("/api/themes/create", HTTP_POST, handleThemeCreate);

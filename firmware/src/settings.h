@@ -44,6 +44,20 @@ struct Settings {
   uint16_t climateEvery = 60;
   uint8_t climateDuration = 6;
 
+  // Clock face. "hhmmss": six digits. "hhmm": [H][H][:][M][M][fun panel].
+  String layout = "hhmmss";
+  bool colonBlink = true;
+  // Sixth panel in the "hhmm" layout: "fun" (animation + message), "text"
+  // (message only), "off" (dark).
+  String funMode = "fun";
+  String funColors = "theme";  // "theme": colours of the clock theme, "own": colourful
+  String funLang = "en";     // built-in messages: "en" or "de"
+  uint8_t funEvery = 5;      // minutes between messages
+  String funMessages;        // own messages, one per line
+  String funDates;           // "MM-DD text" per line (birthdays, anniversaries)
+  static bool validLayout(const String& v) { return v == "hhmmss" || v == "hhmm"; }
+  static bool validFunMode(const String& v) { return v == "fun" || v == "text" || v == "off"; }
+
   // MQTT (Home Assistant discovery). Password stored in plain text, like the
   // Wi-Fi password; never returned by the API.
   bool mqttEnabled = false;

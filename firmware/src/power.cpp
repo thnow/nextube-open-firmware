@@ -34,6 +34,8 @@ bool nightActive() {
 
 bool displaysOff() { return off; }
 
+uint8_t level() { return applied < 0 ? settings.brightness : applied; }
+
 void setDisplaysOff(bool v) {
   off = v;
   wakeUntil = 0;

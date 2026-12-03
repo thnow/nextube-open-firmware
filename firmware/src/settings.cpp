@@ -116,6 +116,21 @@ void Settings::load() {
       mqttBase = m["base"] | "nextube";
       mqttDiscovery = m["discovery"] | true;
     }
+    if (own["layout"].is<JsonObject>()) {
+      JsonObject l = own["layout"];
+      const String m = l["mode"] | layout.c_str();
+      if (validLayout(m)) layout = m;
+      colonBlink = l["colon_blink"] | colonBlink;
+      const String f = l["panel6"] | funMode.c_str();
+      if (validFunMode(f)) funMode = f;
+      const String fc = l["colors"] | funColors.c_str();
+      if (fc == "theme" || fc == "own") funColors = fc;
+      const String lang = l["lang"] | funLang.c_str();
+      if (lang == "en" || lang == "de") funLang = lang;
+      funEvery = constrain(l["every"] | (int)funEvery, 1, 60);
+      funMessages = l["messages"] | "";
+      funDates = l["dates"] | "";
+    }
     adminSalt = own["admin"]["salt"] | "";
     adminHash = own["admin"]["hash"] | "";
   }
@@ -159,6 +174,14 @@ bool Settings::save() {
   doc["climate"]["show"] = climateShow;
   doc["climate"]["every"] = climateEvery;
   doc["climate"]["duration"] = climateDuration;
+  doc["layout"]["mode"] = layout;
+  doc["layout"]["colon_blink"] = colonBlink;
+  doc["layout"]["panel6"] = funMode;
+  doc["layout"]["colors"] = funColors;
+  doc["layout"]["lang"] = funLang;
+  doc["layout"]["every"] = funEvery;
+  doc["layout"]["messages"] = funMessages;
+  doc["layout"]["dates"] = funDates;
   doc["mqtt"]["enabled"] = mqttEnabled;
   doc["mqtt"]["host"] = mqttHost;
   doc["mqtt"]["port"] = mqttPort;

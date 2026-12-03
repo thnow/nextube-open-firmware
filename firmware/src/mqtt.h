@@ -8,7 +8,7 @@
 //   <base>/state           JSON: temperature, humidity, brightness, theme,
 //                          displays, night_mode, night_active, rssi, uptime
 //   <base>/leds/state      JSON light state (HA JSON schema)
-//   <base>/<what>/set      commands: leds (JSON), brightness (1-100),
+//   <base>/<what>/set      commands: leds (JSON), brightness (1-100), message (text),
 //                          theme (name), displays (ON/OFF), night (ON/OFF),
 //                          restart (any payload)
 // Discovery: homeassistant/<component>/<device id>/<object>/config (retained).

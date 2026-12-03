@@ -5,6 +5,7 @@
 #include <WiFi.h>
 
 #include "climate.h"
+#include "funpanel.h"
 #include "power.h"
 #include "settings.h"
 #include "version.h"
@@ -128,6 +129,14 @@ void publishDiscovery() {
     d["icon"] = "mdi:palette";
     announce("select", "theme", d);
   }
+  {
+    JsonDocument d;
+    d["name"] = "Message";
+    d["command_topic"] = base + "/message/set";
+    d["max"] = 64;
+    d["icon"] = "mdi:message-text";
+    announce("text", "message", d);
+  }
   switchEntity("displays", "Displays", "displays", "mdi:monitor");
   switchEntity("night", "Night mode", "night_mode", "mdi:weather-night");
   {
@@ -247,6 +256,18 @@ void onMessage(char* topicC, byte* payloadB, unsigned int len) {
   } else if (what == "night") {
     settings.nightEnabled = payload == "ON";
     changed();
+  } else if (what == "message") {
+    // Plain text, or {"text": "...", "minutes": 10}. Empty clears.
+    String text = payload;
+    uint16_t minutes = 10;
+    if (payload.startsWith("{")) {
+      JsonDocument in;
+      if (deserializeJson(in, payload)) return;
+      text = in["text"] | "";
+      minutes = constrain(in["minutes"] | 10, 1, 1440);
+    }
+    if (text.length() > 128) text = text.substring(0, 128);
+    funpanel::showMessage(text, minutes);
   } else if (what == "restart") {
     client.publish((base + "/status").c_str(), "offline", true);
     client.disconnect();

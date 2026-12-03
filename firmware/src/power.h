@@ -9,7 +9,8 @@ constexpr uint32_t kWakeMs = 30 * 1000;
 
 void loop();  // applies the effective brightness to panels and LEDs
 
-bool nightActive();   // inside the night window (regardless of wake)
+bool nightActive();
+uint8_t level();      // panel brightness applied right now (0 = dark)   // inside the night window (regardless of wake)
 bool displaysOff();   // switched off by touch
 void setDisplaysOff(bool off);
 
