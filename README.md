@@ -31,6 +31,7 @@ at any time.
 - [Touch pads, LEDs and night mode](#touch-pads-leds-and-night-mode)
 - [Temperature and humidity](#temperature-and-humidity)
 - [MQTT and Home Assistant](#mqtt-and-home-assistant)
+- [Custom themes](#custom-themes)
 - [Updates over Wi-Fi (OTA)](#updates-over-wi-fi-ota)
 - [Configuration](#configuration)
 - [Switching between stock and open firmware](#switching-between-stock-and-open-firmware)
@@ -291,6 +292,7 @@ The stock firmware, NVS and the filesystem are untouched.
 - Temperature and humidity (SHT30) with calibration, shown on the displays at
   an adjustable interval
 - MQTT with Home Assistant discovery
+- Custom themes: generate digits from a font or upload own images, in the browser
 - OTA updates (browser upload or `pio`) with automatic rollback
 - mDNS: `http://nextube.local/`
 
@@ -337,6 +339,7 @@ Open `http://nextube.local/` (or the IP address). User name `admin`.
 - Night mode: time window, display brightness at night, LEDs off
 - Temperature & humidity: current values, calibration, °C/°F, display interval
 - MQTT / Home Assistant: broker, login, base topic, discovery, connection state
+- Custom themes: editor with preview, list, use, delete
 - Time: time zone (preselected from your browser) or any POSIX TZ string, NTP servers
 - Wi-Fi: scan and connect
 - Firmware update: upload a `firmware.bin`; it runs on trial with rollback
@@ -372,6 +375,11 @@ Basic auth as above.
 | POST | `/api/setup/finish` | close the setup AP now |
 | POST | `/api/reboot` | restart |
 | POST | `/api/update` | multipart upload of a `firmware.bin` |
+| GET | `/api/themes` | all themes (`custom` flag), current theme, filesystem `total`/`used` |
+| POST | `/api/themes/create` | `{"name"}`: new custom theme (letters, digits, `-`, `_`; max. 24) |
+| POST | `/api/themes/upload?name=&digit=` | multipart field `file`: one digit, 80×160 baseline JPEG, max. 100 KB |
+| POST | `/api/themes/finish` | `{"name","use"}`: check that all ten digits exist, make the theme visible |
+| POST | `/api/themes/delete` | `{"name"}`: custom themes only |
 | GET | `/api/debug/touch` | raw touch readings, baselines, pressed state |
 | POST | `/api/debug/touchviz` | `{"seconds"}`: LEDs show live how strongly each pad reacts |
 | POST | `/api/debug/leds` | `{"colors":[[r,g,b]×6],"seconds"}`: set the LEDs directly |
@@ -510,6 +518,35 @@ outage and automatic reconnect.
 
 ---
 
+## Custom themes
+
+The web UI has a theme editor. Everything is rendered in the browser; the
+Nextube only stores the finished images.
+
+- **Generate from a font:** any font installed on the computer or phone,
+  digit colour, background gradient, glow, size, optional frame.
+- **Own images:** 10 images in any format and size. A file with a digit in its
+  name (`3.png`) becomes that digit; the rest are used in alphabetical order.
+  Fill (crop), fit (bars in a chosen colour) or stretch.
+
+A theme is `/images/themes/<name>/Numbers/0.jpg … 9.jpg`, 80×160 pixels,
+**baseline** JPEG (the decoder can't read progressive JPEGs). The device checks
+every upload (JPEG, baseline, exact size, max. 100 KB) before it replaces
+anything. Digit 0 is uploaded last, so a theme only shows up once it is
+complete. Themes created this way carry a marker file `.oss-theme`. **Only
+those can be changed or deleted. The stock themes are read only.** Custom
+themes have no `MutiInfo` symbols, so the temperature screen shows plain text
+symbols with them.
+
+**Space.** The stock themes use 6.5 of the 7.3 MB filesystem. About 700 KB are
+free, 300 KB of which stay reserved for settings, which is enough for a few
+custom themes (a generated one needs roughly 50–100 KB). Counting the used
+space with `LittleFS.usedBytes()` takes about 4.5 s and blocks the filesystem,
+so the firmware counts once in the background at boot and then keeps the
+number up to date itself.
+
+---
+
 ## Updates over Wi-Fi (OTA)
 
 The first install of an OTA-capable build needs USB (see above). After that:
@@ -625,7 +662,7 @@ Notes:
 - [x] mDNS (`nextube.local`)
 - [x] Web UI and HTTP API with authentication (settings, Wi-Fi, firmware upload)
 - [x] Wi-Fi setup without the stock firmware (setup AP, QR code, captive portal)
-- [ ] Theme upload and custom themes through the web UI
+- [x] Custom themes through the web UI (font generator, own images)
 - [x] Touch pads, WS2812 LED effects, night mode
 - [x] SHT30 temperature/humidity with calibration and display
 - [ ] Weather
