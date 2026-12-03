@@ -502,10 +502,11 @@ all, the seconds can stutter once per attempt. The MQTT password is stored in
 plain text in `/oss/settings.json` (like the Wi-Fi password) and is never
 returned by the API. No TLS (local broker assumed).
 
-Tested against Mosquitto 2.0 with an MQTT client playing Home Assistant:
-discovery, every command, a wrong password ("login rejected"), broker outage
-and automatic reconnect. Not yet tested with a real Home Assistant
-installation.
+Tested with Home Assistant and its Mosquitto add-on: the device and
+all entities appear automatically and sort into Controls, Sensors,
+Configuration and Diagnostic. Also tested against Mosquitto 2.0 with a
+scripted client: every command, a wrong password ("login rejected"), broker
+outage and automatic reconnect.
 
 ---
 
