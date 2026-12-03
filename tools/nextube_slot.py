@@ -15,7 +15,8 @@ Examples:
     nextube_slot.py --port /dev/ttyUSB0 boot app0                 # back to stock fw
     nextube_slot.py --port /dev/ttyUSB0 status
 
-esptool is taken from the PlatformIO package directory unless --esptool is given.
+esptool is taken from the PlatformIO package directory, else from the Python
+environment (pip install esptool), unless --esptool is given.
 """
 import argparse
 import binascii
@@ -39,8 +40,8 @@ def default_esptool():
 
 
 def esptool(args, ns):
-    cmd = [sys.executable, ns.esptool, "--chip", "esp32", "--port", ns.port,
-           "--baud", str(ns.baud), *args]
+    base = [sys.executable, ns.esptool] if ns.esptool else [sys.executable, "-m", "esptool"]
+    cmd = [*base, "--chip", "esp32", "--port", ns.port, "--baud", str(ns.baud), *args]
     print("+", " ".join(cmd), flush=True)
     subprocess.run(cmd, check=True)
 
@@ -118,7 +119,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", default="/dev/ttyUSB0")
     ap.add_argument("--baud", type=int, default=921600)
-    ap.add_argument("--esptool", default=default_esptool(), help="path to esptool.py")
+    ap.add_argument("--esptool", default=default_esptool(),
+                    help="path to esptool.py (default: PlatformIO's copy, else `python -m esptool`)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     f = sub.add_parser("flash", help="write an app image into a slot (and boot it)")
     f.add_argument("slot", choices=SLOTS)
@@ -129,8 +131,13 @@ def main():
     sub.add_parser("status", help="show the selected boot slot")
     ns = ap.parse_args()
     if not ns.esptool:
-        sys.exit("esptool.py not found; pass --esptool")
-    {"flash": cmd_flash, "boot": cmd_boot, "status": cmd_status}[ns.cmd](ns)
+        import importlib.util
+        if importlib.util.find_spec("esptool") is None:
+            sys.exit("esptool not found: pip install esptool, or pass --esptool")
+    try:
+        {"flash": cmd_flash, "boot": cmd_boot, "status": cmd_status}[ns.cmd](ns)
+    except subprocess.CalledProcessError as e:
+        sys.exit(f"esptool failed (exit code {e.returncode}); see its output above")
 
 
 if __name__ == "__main__":
