@@ -1,14 +1,16 @@
-# Nextube Open Firmware
+# Nextube Open Firmware: alternative firmware for the Rotrics Nextube
 
 ![Nextube running the open firmware with the NixieOY theme](docs/nextube.jpg)
 
-An open replacement firmware for the **Rotrics Nextube**, an ESP32 desk clock
-with six small IPS displays that imitate Nixie tubes.
+An open-source replacement firmware for the **Rotrics Nextube**, the ESP32
+desk clock with six small IPS displays under glass domes that imitate Nixie
+tubes ("the first hackable Nixie clock inspired modern display").
 
-Rotrics no longer maintains the device. The desktop clients (Windows/macOS) are
-outdated, there is no Linux client, the HTTP API has no authentication, and the
-clock is one hour off after every daylight saving time change. This firmware
-fixes that and needs no desktop client: everything runs in the browser.
+Rotrics no longer maintains the device. The desktop app *Nextube Studio*
+(Windows/macOS) is outdated, there is no Linux version, the HTTP API has no
+authentication, and the clock is one hour off after every daylight saving time
+change. This firmware fixes that and needs no desktop app: everything runs in
+the browser.
 
 It installs **next to** the stock firmware, so you can switch back (see
 [Going back to the stock firmware](#going-back-to-the-stock-firmware)).
@@ -16,6 +18,18 @@ It installs **next to** the stock firmware, so you can switch back (see
 > **Status:** in daily use on the author's device. All features below run on
 > real hardware. This project is not affiliated with Rotrics. Use at your own
 > risk, and make a full flash backup first.
+
+### Problems this solves
+
+- *The Nextube shows the wrong time / is one hour off after the clock change
+  (DST, summer time, winter time).* Time zones with DST rules, NTP with checks.
+- *Nextube Studio doesn't work, or there is no app for Linux.* Setup, themes
+  and updates in the browser; install from any OS with Python.
+- *The Nextube has to move to a new Wi-Fi network.* Setup network with a QR
+  code on the displays.
+- *I want the Nextube in Home Assistant.* MQTT with auto-discovery.
+- *I want my own clock theme, a dimmer clock at night, or an HH:MM display.*
+  Theme editor, night mode, clock faces.
 
 ---
 
