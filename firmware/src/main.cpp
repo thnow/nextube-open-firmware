@@ -8,8 +8,11 @@
 
 #include "board.h"
 #include "displays.h"
+#include "ota.h"
 #include "settings.h"
 #include "timekeeping.h"
+
+static constexpr const char* kHostname = "nextube";
 
 static int8_t shown[board::kNumDisplays];  // digit currently on each panel, -1 = unknown
 
@@ -49,6 +52,7 @@ void setup() {
   Serial.begin(115200);
   log_i("Nextube open firmware, built " __DATE__ " " __TIME__);
   memset(shown, -1, sizeof(shown));
+  ota::checkRollback();  // may switch back to the previous slot and restart
 
   displays.begin();
 
@@ -67,15 +71,18 @@ void setup() {
 
   if (settings.ssid.length()) {
     WiFi.mode(WIFI_STA);
-    WiFi.setHostname("nextube");
+    WiFi.setHostname(kHostname);
     WiFi.setAutoReconnect(true);
     WiFi.begin(settings.ssid.c_str(), settings.password.c_str());
   }
+  ota::begin(kHostname);
   if (!timekeeping::valid()) showStatus(settings.ssid.length() ? " WIFI " : "NOWIFI");
 }
 
 void loop() {
   timekeeping::loop();
+  ota::loop();
+  if (ota::takeDisplayDirty()) memset(shown, -1, sizeof(shown));  // force full redraw
 
   static wl_status_t lastWifi = WL_IDLE_STATUS;
   const wl_status_t w = WiFi.status();

@@ -26,6 +26,7 @@ at any time.
 - [Stock HTTP API](#stock-http-api)
 - [Back up your device first](#back-up-your-device-first)
 - [Building and flashing this firmware](#building-and-flashing-this-firmware)
+- [Updates over Wi-Fi (OTA)](#updates-over-wi-fi-ota)
 - [Configuration](#configuration)
 - [Switching between stock and open firmware](#switching-between-stock-and-open-firmware)
 - [Roadmap](#roadmap)
@@ -280,6 +281,43 @@ The stock firmware, NVS and the filesystem are untouched.
   switches automatically.
 - Writes **UTC** back to the RTC after every successful sync
 - Shows HH MM SS using the theme's digit JPEGs (only changed digits are redrawn)
+- OTA updates over Wi-Fi (password protected) with automatic rollback, and
+  mDNS (`nextube.local`)
+
+---
+
+## Updates over Wi-Fi (OTA)
+
+The first install of an OTA-capable build needs USB (see above). After that:
+
+```sh
+cd firmware
+cp secrets.ini.example secrets.ini   # once; set your own password
+pio run -e ota -t upload             # build and upload to nextube.local
+```
+
+- `secrets.ini` is git-ignored. The password is compiled into the firmware.
+  **A build without a password has OTA disabled.** Device and upload must use
+  the same password, so the first USB install must already contain it.
+- The upload uses `espota` (ArduinoOTA, UDP/TCP 3232). The device connects
+  back to your computer on a random TCP port, so a host firewall must allow
+  incoming connections from the Nextube.
+- Filesystem uploads over OTA are refused, so the themes can't be overwritten.
+- The panels show `UPDATE` and the progress while uploading.
+
+**Slots.** An OTA update always writes the *inactive* slot and then boots it.
+Running from app1, the first OTA update therefore **overwrites the stock
+firmware in app0**. After that, the open firmware alternates between app0 and
+app1, and the previous version is always kept in the other slot. To get the
+stock firmware back, flash the official `firmware.bin` over USB:
+`tools/nextube_slot.py flash app0 firmware.bin`.
+
+**Rollback.** The stock bootloader has no rollback support, so the firmware
+does it itself: a freshly uploaded image runs *on trial*. If it reboots three
+times before it has been up for 60 seconds, it switches back to the other slot
+(the previous version) and restarts. This covers crashes and boot loops after
+`setup()` has started. An image that hangs without rebooting, or crashes before
+`setup()`, still needs USB (`nextube_slot.py boot app0|app1`).
 
 ---
 
@@ -328,10 +366,13 @@ file name, are not verified yet.)
 
 ```sh
 python tools/nextube_slot.py --port /dev/ttyUSB0 status      # which slot boots
-python tools/nextube_slot.py --port /dev/ttyUSB0 boot app0   # stock firmware
-python tools/nextube_slot.py --port /dev/ttyUSB0 boot app1   # open firmware
+python tools/nextube_slot.py --port /dev/ttyUSB0 boot app0   # stock firmware*
+python tools/nextube_slot.py --port /dev/ttyUSB0 boot app1   # open firmware*
 python tools/nextube_slot.py --port /dev/ttyUSB0 flash app1 firmware.bin
 ```
+
+\* As long as no OTA update of this firmware has been made; see
+[Updates over Wi-Fi](#updates-over-wi-fi-ota).
 
 Notes:
 
@@ -349,8 +390,9 @@ Notes:
 - [x] Hardware map, flash layout, stock API documented
 - [x] Side-by-side installation with slot switching
 - [x] Six displays with stock themes, correct local time incl. DST
-- [ ] Own HTTP API with authentication (settings, file upload, OTA)
-- [ ] mDNS (`nextube.local`)
+- [x] OTA updates with password and automatic rollback
+- [x] mDNS (`nextube.local`)
+- [ ] Own HTTP API with authentication (settings, file upload, web OTA)
 - [ ] Wi-Fi provisioning without the stock firmware (captive portal)
 - [ ] Touch buttons, WS2812 LEDs, brightness schedule / night mode
 - [ ] SHT30 temperature/humidity, weather
