@@ -2,6 +2,8 @@
 #include <Arduino.h>
 #include <WiFiClient.h>
 
+#include <vector>
+
 // Wi-Fi station + setup access point.
 //
 // If no Wi-Fi is configured, or the configured network cannot be reached for
@@ -12,6 +14,20 @@ namespace net {
 
 void begin(const char* hostname);
 void loop();
+
+struct ScanResult {
+  String ssid;
+  int32_t rssi;
+  bool open;
+};
+
+// Networks seen right before the setup AP was opened. Scanning while the AP
+// serves a phone makes the radio hop channels and drops the phone, so the
+// setup page uses this list instead of a live scan.
+const std::vector<ScanResult>& setupScanResults();
+
+// Close the setup AP shortly (after the HTTP response has gone out).
+void finishSetup();
 
 // Connect to a new network (keeps the setup AP up until it works).
 void connect(const String& ssid, const String& password);

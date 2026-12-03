@@ -10,8 +10,9 @@ firmware does, based on reverse engineering of firmware 1.2.1. It also provides
 a firmware that runs **side by side** with the stock one. You can switch back
 at any time.
 
-> **Status: early, but working.** Milestone 1 (six displays, stock themes,
-> correct local time with DST) runs on real hardware.
+> **Status: early, but working.** Clock with the stock themes, correct local
+> time with DST, a web UI with Wi-Fi setup, and OTA updates with rollback run
+> on real hardware. No desktop client is needed.
 > This project is not affiliated with Rotrics. Use at your own risk. Make a full
 > flash backup first (see below).
 
@@ -26,6 +27,7 @@ at any time.
 - [Stock HTTP API](#stock-http-api)
 - [Back up your device first](#back-up-your-device-first)
 - [Building and flashing this firmware](#building-and-flashing-this-firmware)
+- [First setup and web UI](#first-setup-and-web-ui)
 - [Updates over Wi-Fi (OTA)](#updates-over-wi-fi-ota)
 - [Configuration](#configuration)
 - [Switching between stock and open firmware](#switching-between-stock-and-open-firmware)
@@ -270,19 +272,113 @@ table and the stock firmware in app0. Instead it calls
 
 The stock firmware, NVS and the filesystem are untouched.
 
-### What milestone 1 does
+### Features
 
-- Initialises all six displays and the backlight (brightness from `config.json`)
-- Mounts the existing LittleFS **without ever formatting it**
-- Reads Wi-Fi credentials, clock theme and 12/24 h mode from the stock `config.json`
+- Initialises all six displays and the backlight
+- Mounts the existing LittleFS **without ever formatting it**; reads defaults
+  (Wi-Fi, theme, brightness, 12/24 h) from the stock `config.json`
 - At boot, shows `1 2 3 4 5 6` on the displays for 1.5 s (display order check)
 - Gets the time: RTC first, then **ESP-IDF SNTP** (validated replies, hourly
   resync, two servers). Local time comes from a **POSIX TZ string**, so DST
-  switches automatically.
-- Writes **UTC** back to the RTC after every successful sync
+  switches automatically. Writes **UTC** back to the RTC after every sync.
 - Shows HH MM SS using the theme's digit JPEGs (only changed digits are redrawn)
-- OTA updates over Wi-Fi (password protected) with automatic rollback, and
-  mDNS (`nextube.local`)
+- Web UI with password, Wi-Fi setup access point with captive portal
+- OTA updates (browser upload or `pio`) with automatic rollback
+- mDNS: `http://nextube.local/`
+
+---
+
+## First setup and web UI
+
+### Setup access point
+
+If no Wi-Fi network is configured, or the configured one can't be reached
+within 60 s after a restart, the Nextube opens its own Wi-Fi network:
+
+| Panel | Shows |
+|---|---|
+| 1 | `WiFi Setup` |
+| 2 | Wi-Fi QR code (scan it with the phone camera to join) |
+| 3 | network name `Nextube-XXXX` |
+| 4 | the 8-digit key (new on every start of the AP) |
+| 5 | `192.168.4.1` |
+
+Join it, and the phone opens the setup page as a captive portal (otherwise
+open `http://192.168.4.1/`). Set an admin password, press **Scan**, pick your
+network, enter its password and press **Connect**. The page shows the new IP
+address. The setup network turns off 30 s after the connection works, or
+immediately with **Finish setup**.
+
+While the AP serves a phone, the firmware does not scan or retry the home
+network, because that makes the radio hop channels and drops the phone. The
+network list on the setup page is scanned once, right before the AP opens.
+
+If the home network goes away later (router restart), the clock keeps running.
+After 60 s the setup AP opens in the background, and the firmware retries the
+home network every 3 minutes while no phone is connected to the AP. The setup
+screen only replaces the clock if the Nextube has not been connected since its
+last restart.
+
+### Web UI
+
+Open `http://nextube.local/` (or the IP address). User name `admin`.
+
+- Status: time, NTP, Wi-Fi, firmware version and slot, uptime
+- Clock: theme, 12/24 h, brightness (live preview)
+- Time: time zone (preselected from your browser) or any POSIX TZ string, NTP servers
+- Wi-Fi: scan and connect
+- Firmware update: upload a `firmware.bin`; it runs on trial with rollback
+  (see [OTA](#updates-over-wi-fi-ota)). About 12 s for 1 MB.
+- Admin password, restart
+
+**Security model.** Plain HTTP on the local network, HTTP Basic auth. The
+password is stored as a PBKDF2-HMAC-SHA256 hash (random salt, 4096 iterations)
+in `/oss/settings.json`. Failed logins are slowed down.
+
+- No password set yet: from the LAN only the status page and "set password"
+  work (trust on first use). Set it right after installing.
+- Clients connected through the setup AP are always trusted: they had to read
+  the AP key off the panels, so they have physical access. **This is also the
+  password reset:** if you forget the password, make the Nextube open its setup
+  AP (for example, start it where your Wi-Fi is out of reach).
+- The Wi-Fi password is stored in plain text in `/oss/settings.json`, like the
+  stock firmware does in `config.json`. Anyone with USB access can read it.
+
+### HTTP API
+
+All endpoints take and return JSON (`Content-Type: application/json`).
+Basic auth as above.
+
+| Method | Path | |
+|---|---|---|
+| GET | `/api/status` | time, Wi-Fi, AP, version, slot, uptime |
+| GET | `/api/settings` | theme (+ list of themes), `hour24`, `brightness`, `tz`, `tz_name`, `ntp` |
+| POST | `/api/settings` | any subset of the above; `"save": false` applies without saving (brightness preview) |
+| GET | `/api/wifi/scan` | `{"scanning":true}` while a scan runs, then `{"networks":[…]}` |
+| POST | `/api/wifi` | `{"ssid","password"}`: save and connect |
+| POST | `/api/password` | `{"password"}`: set or change the admin password (min. 8 characters) |
+| POST | `/api/setup/finish` | close the setup AP now |
+| POST | `/api/reboot` | restart |
+| POST | `/api/update` | multipart upload of a `firmware.bin` |
+
+```sh
+curl -u admin:PASSWORD http://nextube.local/api/status
+curl -u admin:PASSWORD -H 'Content-Type: application/json' \
+     -d '{"theme":"FlipClock"}' http://nextube.local/api/settings
+curl -u admin:PASSWORD -F firmware=@firmware.bin http://nextube.local/api/update
+```
+
+### Test builds
+
+```sh
+# open the setup AP on every boot, as if no Wi-Fi were configured
+PLATFORMIO_BUILD_FLAGS=-DNEXTUBE_FORCE_SETUP pio run -e ota -t upload
+# same, but also join the configured network (AP closes 30 s later)
+PLATFORMIO_BUILD_FLAGS="-DNEXTUBE_FORCE_SETUP -DNEXTUBE_FORCE_SETUP_KEEP_STA" pio run -e ota -t upload
+```
+
+Careful: with plain `NEXTUBE_FORCE_SETUP` the Nextube leaves your network on
+every restart, so the next update has to go through the setup AP or USB.
 
 ---
 
@@ -332,18 +428,25 @@ It should boot three times (`on trial, boot 1/3` … `3/3`) and then log
 
 ## Configuration
 
-This firmware never writes to the filesystem. It reads:
+Normally everything is set in the [web UI](#web-ui). Under the hood:
 
-1. `/config.json`: the stock settings (Wi-Fi, theme, brightness, 12/24 h).
-   Configure them with the stock firmware/app, or edit the file.
-2. `/oss/settings.json`: optional, specific to this firmware:
+1. `/config.json`: the stock settings. **Read only.** Used as defaults (Wi-Fi,
+   theme, brightness, 12/24 h), so a device coming from the stock firmware
+   works right away.
+2. `/oss/settings.json`: this firmware's settings. The web UI writes only this
+   file (atomically, via a temp file), and its values override `config.json`.
+   Nothing outside `/oss` is ever written.
 
 ```json
 {
   "tz": "CET-1CEST,M3.5.0,M10.5.0/3",
+  "tz_name": "Europe/Berlin",
   "ntp": ["pool.ntp.org", "time.cloudflare.com"],
-  "theme": "FlipClock",
-  "brightness": 40
+  "theme": "NixieOY",
+  "brightness": 31,
+  "hour24": true,
+  "wifi": { "ssid": "…", "password": "…" },
+  "admin": { "salt": "…", "hash": "…" }
 }
 ```
 
@@ -357,17 +460,8 @@ This firmware never writes to the filesystem. It reads:
 | America/Los_Angeles | `PST8PDT,M3.2.0,M11.1.0` |
 | Asia/Shanghai | `CST-8` |
 
-A full list is in [posix_tz_db](https://github.com/nayarsystems/posix_tz_db/blob/master/zones.csv).
-
-Until this firmware has its own upload API, put the file on the device while
-the stock firmware is running:
-
-```sh
-curl -F "file=@settings.json" "http://<nextube-ip>/api/file/upload?path=/oss"
-```
-
-(The exact `path` semantics of the stock upload endpoint, directory vs. full
-file name, are not verified yet.)
+The web UI knows about 50 common zones. For anything else, choose "Custom" and
+take the string from [posix_tz_db](https://github.com/nayarsystems/posix_tz_db/blob/master/zones.csv).
 
 ---
 
@@ -401,12 +495,13 @@ Notes:
 - [x] Six displays with stock themes, correct local time incl. DST
 - [x] OTA updates with password and automatic rollback
 - [x] mDNS (`nextube.local`)
-- [ ] Own HTTP API with authentication (settings, file upload, web OTA)
-- [ ] Wi-Fi provisioning without the stock firmware (captive portal)
+- [x] Web UI and HTTP API with authentication (settings, Wi-Fi, firmware upload)
+- [x] Wi-Fi setup without the stock firmware (setup AP, QR code, captive portal)
+- [ ] Theme upload and custom themes through the web UI
 - [ ] Touch buttons, WS2812 LEDs, brightness schedule / night mode
 - [ ] SHT30 temperature/humidity, weather
 - [ ] MQTT / Home Assistant integration
-- [ ] Cross-platform CLI / web UI (replacement for the desktop clients)
+- [ ] Optional HTTPS
 
 ---
 

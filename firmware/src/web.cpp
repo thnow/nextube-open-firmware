@@ -254,6 +254,16 @@ void handlePostSettings() {
 void handleScan() {
   if (!requireAuth()) return;
   JsonDocument doc;
+  if (net::apActive()) {
+    JsonArray list = doc["networks"].to<JsonArray>();
+    for (const auto& r : net::setupScanResults()) {
+      JsonObject o = list.add<JsonObject>();
+      o["ssid"] = r.ssid;
+      o["rssi"] = r.rssi;
+      o["open"] = r.open;
+    }
+    return sendJson(200, doc);
+  }
   const int n = WiFi.scanComplete();
   if (n == WIFI_SCAN_RUNNING) {
     doc["scanning"] = true;
@@ -308,6 +318,14 @@ void handlePassword() {
   JsonDocument out;
   out["ok"] = true;
   sendJson(200, out);
+}
+
+void handleFinishSetup() {
+  if (!requireAuth()) return;
+  JsonDocument out;
+  out["ok"] = true;
+  sendJson(200, out);
+  net::finishSetup();
 }
 
 void handleReboot() {
@@ -413,6 +431,7 @@ void begin() {
   server.on("/api/wifi", HTTP_POST, handleWifi);
   server.on("/api/password", HTTP_POST, handlePassword);
   server.on("/api/reboot", HTTP_POST, handleReboot);
+  server.on("/api/setup/finish", HTTP_POST, handleFinishSetup);
   server.on("/api/update", HTTP_POST, handleUploadDone, handleUploadData);
   server.onNotFound(handleNotFound);
   server.begin();

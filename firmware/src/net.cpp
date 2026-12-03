@@ -10,7 +10,7 @@ namespace net {
 namespace {
 
 constexpr uint32_t kApAfterMs = 60 * 1000;       // no station link this long -> open AP
-constexpr uint32_t kApCloseAfterMs = 90 * 1000;  // station up this long -> close AP
+constexpr uint32_t kApCloseAfterMs = 30 * 1000;  // station up this long -> close AP
 constexpr uint32_t kRetryMs = 3 * 60 * 1000;     // station retry while AP is idle
 
 const IPAddress kApIp(192, 168, 4, 1);
@@ -30,6 +30,24 @@ bool forceSetup = false;
 uint32_t lastStaOkMs = 0;
 uint32_t staUpSinceMs = 0;
 uint32_t lastRetryMs = 0;
+uint32_t closeAtMs = 0;  // explicit "finish setup"
+std::vector<ScanResult> scanCache;
+
+void scanBeforeAp() {
+  // Synchronous scan in plain station mode, before the AP exists (~2-4 s).
+  WiFi.mode(WIFI_STA);
+  const int n = WiFi.scanNetworks(false, false);
+  scanCache.clear();
+  for (int i = 0; i < n; i++) {
+    const String ssid = WiFi.SSID(i);
+    if (ssid.isEmpty()) continue;
+    bool dup = false;  // sorted by signal strength; keep the strongest
+    for (const auto& r : scanCache) dup |= (r.ssid == ssid);
+    if (!dup) scanCache.push_back({ssid, WiFi.RSSI(i), WiFi.encryptionType(i) == WIFI_AUTH_OPEN});
+  }
+  WiFi.scanDelete();
+  log_i("setup scan: %u networks", (unsigned)scanCache.size());
+}
 
 void startAp() {
   uint8_t mac[6];
@@ -45,6 +63,7 @@ void startAp() {
   // While the AP serves a phone, automatic station reconnects would make the
   // radio hop channels and drop the phone. Retry manually instead.
   WiFi.setAutoReconnect(false);
+  scanBeforeAp();
   WiFi.mode(WIFI_AP_STA);
   WiFi.softAPConfig(kApIp, kApIp, IPAddress(255, 255, 255, 0));
   WiFi.softAP(apName.c_str(), apPass.c_str());
@@ -63,6 +82,7 @@ void stopAp() {
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
   apOn = false;
+  closeAtMs = 0;
   screenDirty = true;
   log_i("setup AP closed");
 }
@@ -80,7 +100,9 @@ void begin(const char* hostname) {
   //   PLATFORMIO_BUILD_FLAGS=-DNEXTUBE_FORCE_SETUP pio run -e ota -t upload
   log_w("FORCE_SETUP test build");
   startAp();
+#ifndef NEXTUBE_FORCE_SETUP_KEEP_STA  // variant: also join the configured network
   return;
+#endif
 #endif
   if (settings.ssid.length()) {
     WiFi.setAutoReconnect(true);
@@ -125,7 +147,9 @@ void loop() {
   }
 
   dns.processNextRequest();
-  if (up && settings.ssid.length() && now - staUpSinceMs > kApCloseAfterMs) {
+  if (closeAtMs && (int32_t)(now - closeAtMs) >= 0) {
+    stopAp();
+  } else if (up && settings.ssid.length() && now - staUpSinceMs > kApCloseAfterMs) {
     stopAp();
   } else if (!up && settings.ssid.length() && !forceSetup && WiFi.softAPgetStationNum() == 0 &&
              now - lastRetryMs > kRetryMs) {
@@ -133,6 +157,12 @@ void loop() {
     log_i("retrying Wi-Fi");
     WiFi.begin(settings.ssid.c_str(), settings.password.c_str());
   }
+}
+
+const std::vector<ScanResult>& setupScanResults() { return scanCache; }
+
+void finishSetup() {
+  if (apOn) closeAtMs = millis() + 2000;
 }
 
 bool staConnected() { return WiFi.status() == WL_CONNECTED; }

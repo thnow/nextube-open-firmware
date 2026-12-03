@@ -52,7 +52,8 @@ Set an admin password and choose your Wi-Fi network below.</div>
 <label>Network</label><div class="row"><input type="text" id="ssid" autocomplete="off"><button class="sec" id="scan" style="flex:0;margin:0">Scan</button></div>
 <ul class="nets" id="nets"></ul>
 <label>Password</label><input type="password" id="wpass" autocomplete="off">
-<button id="wifiSave">Connect</button><div class="msg" id="wifiMsg"></div></section>
+<button id="wifiSave">Connect</button><div class="msg" id="wifiMsg"></div>
+<button id="finish" class="hidden">Finish setup</button></section>
 
 <section><h2>Firmware update</h2>
 <small>Upload a <code>firmware.bin</code> built from this project. The new version runs on trial and
@@ -169,10 +170,12 @@ $('#wifiSave').onclick=async()=>{
   try{await api('/api/wifi',{ssid:ssid,password:$('#wpass').value});
     msg('#wifiMsg','Connecting…','');
     for(let i=0;i<30;i++){await new Promise(f=>setTimeout(f,1500));
-      try{const s=await loadStatus();if(s.wifi.connected){msg('#wifiMsg',`Connected, IP ${s.wifi.ip}. From now on open http://nextube.local/ (or http://${s.wifi.ip}/) in your home network.`+(s.setup_client?' The setup Wi-Fi closes in about 90 seconds.':''),'ok');return}}catch(e){}}
+      try{const s=await loadStatus();if(s.wifi.connected){msg('#wifiMsg',`Connected, IP ${s.wifi.ip}. From now on open http://nextube.local/ (or http://${s.wifi.ip}/) in your home network.`+(s.setup_client?' The setup Wi-Fi turns off in 30 seconds, or now with the button below.':''),'ok');show($('#finish'),s.setup_client);return}}catch(e){}}
     msg('#wifiMsg','Not connected yet. Check the password; the device keeps trying.','err');
   }catch(e){msg('#wifiMsg','Error: '+e.message,'err')}
 };
+$('#finish').onclick=async()=>{try{await api('/api/setup/finish',{})}catch(e){}
+  show($('#finish'),false);msg('#wifiMsg','Setup finished. The setup Wi-Fi is off now; reconnect your phone to your home Wi-Fi and open http://nextube.local/','ok')};
 $('#fwUp').onclick=()=>{
   const f=$('#fw').files[0];if(!f)return msg('#fwMsg','Choose a firmware.bin first.','err');
   const fd=new FormData();fd.append('firmware',f,f.name);
