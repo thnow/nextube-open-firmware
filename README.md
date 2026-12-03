@@ -319,6 +319,15 @@ times before it has been up for 60 seconds, it switches back to the other slot
 `setup()` has started. An image that hangs without rebooting, or crashes before
 `setup()`, still needs USB (`nextube_slot.py boot app0|app1`).
 
+To test the rollback, upload a build that aborts three seconds into every boot:
+
+```sh
+PLATFORMIO_BUILD_FLAGS=-DNEXTUBE_CRASH_TEST pio run -e ota -t upload
+```
+
+It should boot three times (`on trial, boot 1/3` … `3/3`) and then log
+`trial failed, rolling back to <previous slot>`.
+
 ---
 
 ## Configuration

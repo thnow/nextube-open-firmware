@@ -53,6 +53,13 @@ void setup() {
   log_i("Nextube open firmware, built " __DATE__ " " __TIME__);
   memset(shown, -1, sizeof(shown));
   ota::checkRollback();  // may switch back to the previous slot and restart
+#ifdef NEXTUBE_CRASH_TEST
+  // Rollback test build: crash a few seconds into every boot.
+  //   PLATFORMIO_BUILD_FLAGS=-DNEXTUBE_CRASH_TEST pio run -e ota -t upload
+  log_e("CRASH TEST build, aborting in 3 s");
+  delay(3000);
+  abort();
+#endif
 
   displays.begin();
 
