@@ -1,6 +1,7 @@
 #include "ota.h"
 
 #include <ArduinoOTA.h>
+#include <ESPmDNS.h>
 #include <Preferences.h>
 #include <Update.h>
 #include <WiFi.h>
@@ -26,16 +27,9 @@ bool started = false;
 bool displayDirty = false;
 String host;
 
-void showText(const char* msg) {
-  displayDirty = true;
-  for (uint8_t i = 0; i < 6; i++) {
-    char s[2] = {i < strlen(msg) ? msg[i] : ' ', 0};
-    displays.drawText(i, s, TFT_CYAN);
-  }
-}
-
 void start() {
-  ArduinoOTA.setHostname(host.c_str());  // also announces <host>.local via mDNS
+  ArduinoOTA.setHostname(host.c_str());
+  ArduinoOTA.setMdnsEnabled(false);  // mDNS is run by net.cpp
   ArduinoOTA.setPassword(OTA_PASSWORD);
   ArduinoOTA.setRebootOnSuccess(true);
 
@@ -60,9 +54,7 @@ void start() {
     showText(s);
   });
   ArduinoOTA.onEnd([]() {
-    // The freshly written image gets a trial; see checkRollback().
-    prefs.putUChar("trial", 1);
-    prefs.putUChar("boots", 0);
+    armTrial();
     log_i("OTA done, rebooting into the new image (on trial)");
     showText("REBOOT");
   });
@@ -76,11 +68,26 @@ void start() {
   });
 
   ArduinoOTA.begin();
+  MDNS.enableArduino(3232, true);
   started = true;
   log_i("OTA ready: %s.local:3232", host.c_str());
 }
 
 }  // namespace
+
+void showText(const char* msg) {
+  displayDirty = true;
+  for (uint8_t i = 0; i < 6; i++) {
+    char s[2] = {i < strlen(msg) ? msg[i] : ' ', 0};
+    displays.drawText(i, s, TFT_CYAN);
+  }
+}
+
+void armTrial() {
+  // The freshly written image gets a trial; see checkRollback().
+  prefs.putUChar("trial", 1);
+  prefs.putUChar("boots", 0);
+}
 
 void checkRollback() {
   prefs.begin(kNvsNamespace, false);

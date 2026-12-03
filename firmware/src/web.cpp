@@ -1,0 +1,430 @@
+#include "web.h"
+
+#include <ArduinoJson.h>
+#include <Update.h>
+#include <WebServer.h>
+#include <WiFi.h>
+#include <esp_ota_ops.h>
+#include <mbedtls/base64.h>
+#include <mbedtls/md.h>
+#include <mbedtls/pkcs5.h>
+#include <mbedtls/sha256.h>
+
+#include "net.h"
+#include "ota.h"
+#include "settings.h"
+#include "timekeeping.h"
+#include "version.h"
+#include "web_ui.h"
+
+namespace web {
+namespace {
+
+constexpr const char* kRealm = "Nextube";
+constexpr const char* kUser = "admin";
+constexpr unsigned kPbkdf2Iterations = 4096;
+constexpr size_t kMinPasswordLen = 8;
+
+WebServer server(80);
+uint8_t authCache[32];  // SHA-256 of the last Authorization header that passed
+bool authCacheValid = false;
+uint32_t rebootAtMs = 0;
+
+// ---------------------------------------------------------------- helpers --
+
+String toHex(const uint8_t* b, size_t n) {
+  static const char* h = "0123456789abcdef";
+  String s;
+  s.reserve(n * 2);
+  for (size_t i = 0; i < n; i++) {
+    s += h[b[i] >> 4];
+    s += h[b[i] & 15];
+  }
+  return s;
+}
+
+bool fromHex(const String& s, uint8_t* out, size_t n) {
+  if (s.length() != n * 2) return false;
+  for (size_t i = 0; i < n; i++) {
+    char buf[3] = {s[2 * i], s[2 * i + 1], 0};
+    char* end;
+    out[i] = strtoul(buf, &end, 16);
+    if (*end) return false;
+  }
+  return true;
+}
+
+void pbkdf2(const String& pw, const uint8_t* salt, size_t saltLen, uint8_t out[32]) {
+  mbedtls_md_context_t ctx;
+  mbedtls_md_init(&ctx);
+  mbedtls_md_setup(&ctx, mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), 1);
+  mbedtls_pkcs5_pbkdf2_hmac(&ctx, (const uint8_t*)pw.c_str(), pw.length(), salt, saltLen,
+                            kPbkdf2Iterations, 32, out);
+  mbedtls_md_free(&ctx);
+}
+
+bool equalConstTime(const uint8_t* a, const uint8_t* b, size_t n) {
+  uint8_t d = 0;
+  for (size_t i = 0; i < n; i++) d |= a[i] ^ b[i];
+  return d == 0;
+}
+
+void setAdminPassword(const String& pw) {
+  uint8_t salt[16], hash[32];
+  esp_fill_random(salt, sizeof(salt));
+  pbkdf2(pw, salt, sizeof(salt), hash);
+  settings.adminSalt = toHex(salt, sizeof(salt));
+  settings.adminHash = toHex(hash, sizeof(hash));
+  authCacheValid = false;
+}
+
+bool checkAdminPassword(const String& pw) {
+  uint8_t salt[16], want[32], got[32];
+  if (!fromHex(settings.adminSalt, salt, sizeof(salt))) return false;
+  if (!fromHex(settings.adminHash, want, sizeof(want))) return false;
+  pbkdf2(pw, salt, sizeof(salt), got);
+  return equalConstTime(got, want, sizeof(got));
+}
+
+// Checks "Authorization: Basic ..." without sending anything.
+bool basicAuthOk() {
+  if (!settings.hasAdminPassword()) return false;
+  const String h = server.header("Authorization");
+  if (!h.startsWith("Basic ")) return false;
+  const String b64 = h.substring(6);
+
+  uint8_t digest[32];
+  mbedtls_sha256((const uint8_t*)b64.c_str(), b64.length(), digest, 0);
+  if (authCacheValid && equalConstTime(digest, authCache, sizeof(digest))) return true;
+
+  uint8_t buf[160];
+  size_t len = 0;
+  if (mbedtls_base64_decode(buf, sizeof(buf) - 1, &len, (const uint8_t*)b64.c_str(), b64.length()) != 0)
+    return false;
+  buf[len] = 0;
+  const String cred((const char*)buf);
+  const int colon = cred.indexOf(':');
+  if (colon < 0 || cred.substring(0, colon) != kUser || !checkAdminPassword(cred.substring(colon + 1))) {
+    log_w("web login failed from %s", server.client().remoteIP().toString().c_str());
+    delay(500);  // slow down guessing
+    return false;
+  }
+  memcpy(authCache, digest, sizeof(digest));
+  authCacheValid = true;
+  return true;
+}
+
+bool isAuthorized(bool allowWithoutPassword) {
+  WiFiClient c = server.client();
+  if (net::isSetupClient(c)) return true;
+  if (!settings.hasAdminPassword()) return allowWithoutPassword;
+  return basicAuthOk();
+}
+
+void sendJson(int code, JsonDocument& doc) {
+  String out;
+  serializeJson(doc, out);
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(code, "application/json", out);
+}
+
+void sendError(int code, const char* error) {
+  JsonDocument doc;
+  doc["error"] = error;
+  sendJson(code, doc);
+}
+
+// Sends 401/403 if needed. Returns true if the request may proceed.
+bool requireAuth(bool allowWithoutPassword = false) {
+  if (isAuthorized(allowWithoutPassword)) return true;
+  if (!settings.hasAdminPassword()) {
+    sendError(403, "no_password");
+  } else {
+    server.requestAuthentication(BASIC_AUTH, kRealm);
+  }
+  return false;
+}
+
+bool parseBody(JsonDocument& doc) {
+  if (deserializeJson(doc, server.arg("plain"))) {
+    sendError(400, "bad_json");
+    return false;
+  }
+  return true;
+}
+
+// --------------------------------------------------------------- handlers --
+
+void handleRoot() {
+  if (!requireAuth(true)) return;
+  server.sendHeader("Cache-Control", "no-store");
+  server.send_P(200, "text/html; charset=utf-8", kIndexHtml);
+}
+
+void handleStatus() {
+  if (!requireAuth(true)) return;
+  WiFiClient c = server.client();
+  JsonDocument doc;
+  doc["version"] = FW_VERSION;
+  doc["build"] = __DATE__ " " __TIME__;
+  const esp_partition_t* running = esp_ota_get_running_partition();
+  doc["slot"] = running ? running->label : "?";
+  doc["uptime_s"] = millis() / 1000;
+  doc["heap_free"] = ESP.getFreeHeap();
+  doc["has_password"] = settings.hasAdminPassword();
+  doc["setup_client"] = net::isSetupClient(c);
+
+  const time_t now = time(nullptr);
+  struct tm lt;
+  localtime_r(&now, &lt);
+  char buf[40];
+  strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S %Z", &lt);
+  doc["time"]["local"] = timekeeping::valid() ? buf : "";
+  doc["time"]["epoch"] = (uint32_t)now;
+  doc["time"]["ntp_synced"] = timekeeping::ntpSynced();
+
+  JsonObject w = doc["wifi"].to<JsonObject>();
+  w["configured"] = settings.ssid.length() > 0;
+  w["connected"] = net::staConnected();
+  if (isAuthorized(false)) w["ssid"] = settings.ssid;
+  if (net::staConnected()) {
+    w["ip"] = WiFi.localIP().toString();
+    w["rssi"] = WiFi.RSSI();
+  }
+  doc["ap"]["active"] = net::apActive();
+  doc["ap"]["ssid"] = net::apSsid();
+  sendJson(200, doc);
+}
+
+void fillSettings(JsonDocument& doc) {
+  doc["theme"] = settings.theme;
+  JsonArray t = doc["themes"].to<JsonArray>();
+  for (const String& name : settings.themes()) t.add(name);
+  doc["hour24"] = settings.hour24;
+  doc["brightness"] = settings.brightness;
+  doc["tz"] = settings.tz;
+  doc["tz_name"] = settings.tzName;
+  doc["ntp"][0] = settings.ntp1;
+  doc["ntp"][1] = settings.ntp2;
+}
+
+void handleGetSettings() {
+  if (!requireAuth()) return;
+  JsonDocument doc;
+  fillSettings(doc);
+  sendJson(200, doc);
+}
+
+bool validHostOrTz(const char* s) { return s && *s && strlen(s) < 64; }
+
+void handlePostSettings() {
+  if (!requireAuth()) return;
+  JsonDocument in;
+  if (!parseBody(in)) return;
+
+  if (in["theme"].is<const char*>()) {
+    const String th = in["theme"].as<const char*>();
+    if (!settings.themeExists(th)) return sendError(400, "unknown_theme");
+    settings.theme = th;
+  }
+  if (in["hour24"].is<bool>()) settings.hour24 = in["hour24"];
+  if (in["brightness"].is<int>()) settings.brightness = constrain(in["brightness"].as<int>(), 0, 100);
+  if (!in["tz"].isNull()) {
+    if (!validHostOrTz(in["tz"])) return sendError(400, "bad_tz");
+    settings.tz = in["tz"].as<const char*>();
+    settings.tzName = in["tz_name"] | "";
+  }
+  if (in["ntp"].is<JsonArray>()) {
+    const char* a = in["ntp"][0];
+    const char* b = in["ntp"][1] | "";
+    if (!validHostOrTz(a) || strlen(b) >= 64) return sendError(400, "bad_ntp");
+    settings.ntp1 = a;
+    settings.ntp2 = *b ? b : a;
+  }
+  // Brightness previews are not persisted on every slider move.
+  const bool persist = in["save"] | true;
+  if (persist && !settings.save()) return sendError(500, "save_failed");
+  settings.changed();
+
+  JsonDocument out;
+  fillSettings(out);
+  sendJson(200, out);
+}
+
+void handleScan() {
+  if (!requireAuth()) return;
+  JsonDocument doc;
+  const int n = WiFi.scanComplete();
+  if (n == WIFI_SCAN_RUNNING) {
+    doc["scanning"] = true;
+  } else if (n < 0) {
+    WiFi.scanNetworks(true);
+    doc["scanning"] = true;
+  } else {
+    JsonArray list = doc["networks"].to<JsonArray>();
+    for (int i = 0; i < n; i++) {
+      const String ssid = WiFi.SSID(i);
+      if (ssid.isEmpty()) continue;
+      bool dup = false;  // results are sorted by signal; keep the strongest
+      for (JsonObject o : list) dup |= (ssid == o["ssid"].as<const char*>());
+      if (dup) continue;
+      JsonObject o = list.add<JsonObject>();
+      o["ssid"] = ssid;
+      o["rssi"] = WiFi.RSSI(i);
+      o["open"] = WiFi.encryptionType(i) == WIFI_AUTH_OPEN;
+    }
+    WiFi.scanDelete();
+  }
+  sendJson(200, doc);
+}
+
+void handleWifi() {
+  if (!requireAuth()) return;
+  JsonDocument in;
+  if (!parseBody(in)) return;
+  const char* ssid = in["ssid"] | "";
+  const char* pass = in["password"] | "";
+  if (!*ssid || strlen(ssid) > 32 || strlen(pass) > 63) return sendError(400, "bad_wifi");
+  settings.ssid = ssid;
+  settings.password = pass;
+  if (!settings.save()) return sendError(500, "save_failed");
+  net::connect(settings.ssid, settings.password);
+  JsonDocument out;
+  out["ok"] = true;
+  sendJson(200, out);
+}
+
+void handlePassword() {
+  // Setting the first password needs no auth (trust on first use);
+  // changing it needs the current one (or the setup AP).
+  if (!requireAuth(true)) return;
+  JsonDocument in;
+  if (!parseBody(in)) return;
+  const String pw = in["password"] | "";
+  if (pw.length() < kMinPasswordLen || pw.length() > 64) return sendError(400, "password_length");
+  setAdminPassword(pw);
+  if (!settings.save()) return sendError(500, "save_failed");
+  log_i("admin password %s", "changed");
+  JsonDocument out;
+  out["ok"] = true;
+  sendJson(200, out);
+}
+
+void handleReboot() {
+  if (!requireAuth()) return;
+  JsonDocument out;
+  out["ok"] = true;
+  sendJson(200, out);
+  rebootAtMs = millis() + 500;
+}
+
+// Firmware upload (multipart/form-data, field "firmware").
+bool uploadAllowed = false;
+bool uploadOk = false;
+String uploadError;
+
+void handleUploadData() {
+  HTTPUpload& up = server.upload();
+  switch (up.status) {
+    case UPLOAD_FILE_START:
+      uploadAllowed = isAuthorized(false);
+      uploadOk = false;
+      uploadError = "";
+      if (!uploadAllowed) return;
+      log_i("web update: %s", up.filename.c_str());
+      if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) uploadError = Update.errorString();
+      ota::showText("UPDATE");
+      break;
+    case UPLOAD_FILE_WRITE:
+      if (!uploadAllowed || uploadError.length()) return;
+      if (Update.write(up.buf, up.currentSize) != up.currentSize) {
+        uploadError = Update.errorString();
+      } else {
+        static uint8_t lastTens = 255;
+        const uint8_t tens = (up.totalSize / 100000) % 10;  // tick every 100 kB
+        if (tens != lastTens) {
+          lastTens = tens;
+          char s[8];
+          snprintf(s, sizeof(s), "UP%4u", (unsigned)(up.totalSize / 1024));
+          ota::showText(s);
+        }
+      }
+      break;
+    case UPLOAD_FILE_END:
+      if (!uploadAllowed || uploadError.length()) {
+        Update.abort();
+        return;
+      }
+      if (Update.end(true)) {
+        uploadOk = true;
+        log_i("web update ok, %u bytes", (unsigned)up.totalSize);
+      } else {
+        uploadError = Update.errorString();
+      }
+      break;
+    case UPLOAD_FILE_ABORTED:
+      Update.abort();
+      uploadError = "aborted";
+      break;
+  }
+}
+
+void handleUploadDone() {
+  if (!uploadAllowed) {
+    requireAuth();
+    return;
+  }
+  if (!uploadOk) {
+    log_e("web update failed: %s", uploadError.c_str());
+    ota::showText("UPDERR");
+    JsonDocument out;
+    out["error"] = "update_failed";
+    out["detail"] = uploadError;
+    sendJson(500, out);
+    return;
+  }
+  ota::armTrial();
+  ota::showText("REBOOT");
+  JsonDocument out;
+  out["ok"] = true;
+  sendJson(200, out);
+  rebootAtMs = millis() + 1000;
+}
+
+void handleNotFound() {
+  WiFiClient c = server.client();
+  // Captive portal: send everything on the setup AP to the setup page.
+  if (net::isSetupClient(c)) {
+    server.sendHeader("Location", "http://192.168.4.1/", true);
+    server.send(302, "text/plain", "");
+    return;
+  }
+  server.send(404, "text/plain", "not found");
+}
+
+}  // namespace
+
+void begin() {
+  server.on("/", HTTP_GET, handleRoot);
+  server.on("/api/status", HTTP_GET, handleStatus);
+  server.on("/api/settings", HTTP_GET, handleGetSettings);
+  server.on("/api/settings", HTTP_POST, handlePostSettings);
+  server.on("/api/wifi/scan", HTTP_GET, handleScan);
+  server.on("/api/wifi", HTTP_POST, handleWifi);
+  server.on("/api/password", HTTP_POST, handlePassword);
+  server.on("/api/reboot", HTTP_POST, handleReboot);
+  server.on("/api/update", HTTP_POST, handleUploadDone, handleUploadData);
+  server.onNotFound(handleNotFound);
+  server.begin();
+  log_i("web UI on port 80");
+}
+
+void loop() {
+  server.handleClient();
+  if (rebootAtMs && (int32_t)(millis() - rebootAtMs) > 0) {
+    delay(100);
+    ESP.restart();
+  }
+}
+
+}  // namespace web

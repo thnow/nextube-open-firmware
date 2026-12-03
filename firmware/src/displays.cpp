@@ -2,6 +2,7 @@
 
 #include <LittleFS.h>
 #include <TJpg_Decoder.h>
+#include <qrcode.h>
 
 #include "board.h"
 
@@ -74,6 +75,52 @@ void Displays::drawText(uint8_t index, const char* text, uint16_t fg, uint16_t b
   tft_.setTextDatum(MC_DATUM);
   tft_.drawString(text, TFT_WIDTH / 2, TFT_HEIGHT / 2, 4);
   select(-1);
+}
+
+void Displays::drawLines(uint8_t index, const char* l1, const char* l2, const char* l3,
+                         uint16_t fg) {
+  if (index >= board::kNumDisplays) return;
+  const char* lines[3] = {l1, l2, l3};
+  uint8_t n = 0;
+  while (n < 3 && lines[n]) n++;
+  select(index);
+  tft_.fillScreen(TFT_BLACK);
+  tft_.setTextColor(fg, TFT_BLACK);
+  tft_.setTextDatum(MC_DATUM);
+  const int slot = TFT_HEIGHT / (n ? n : 1);
+  for (uint8_t i = 0; i < n; i++) {
+    const uint8_t font = tft_.textWidth(lines[i], 4) <= TFT_WIDTH - 4 ? 4 : 2;
+    tft_.drawString(lines[i], TFT_WIDTH / 2, slot * i + slot / 2, font);
+  }
+  select(-1);
+}
+
+// esp_qrcode_generate() hands the result to a callback; draw it from there.
+static Displays* qrDisplays = nullptr;
+
+static void qrDraw(esp_qrcode_handle_t qr) {
+  TFT_eSPI& t = qrDisplays->tft();
+  const int size = esp_qrcode_get_size(qr);
+  const int scale = max(1, (TFT_WIDTH - 8) / size);  // keep a quiet zone
+  const int x0 = (TFT_WIDTH - size * scale) / 2;
+  const int y0 = (TFT_HEIGHT - size * scale) / 2;
+  t.fillScreen(TFT_WHITE);
+  for (int y = 0; y < size; y++)
+    for (int x = 0; x < size; x++)
+      if (esp_qrcode_get_module(qr, x, y)) t.fillRect(x0 + x * scale, y0 + y * scale, scale, scale, TFT_BLACK);
+}
+
+bool Displays::drawQr(uint8_t index, const char* text) {
+  if (index >= board::kNumDisplays) return false;
+  qrDisplays = this;
+  esp_qrcode_config_t cfg = ESP_QRCODE_CONFIG_DEFAULT();
+  cfg.display_func = qrDraw;
+  cfg.max_qrcode_version = 6;
+  cfg.qrcode_ecc_level = ESP_QRCODE_ECC_LOW;
+  select(index);
+  const bool ok = esp_qrcode_generate(&cfg, text) == ESP_OK;
+  select(-1);
+  return ok;
 }
 
 void Displays::fill(uint8_t index, uint16_t color) {

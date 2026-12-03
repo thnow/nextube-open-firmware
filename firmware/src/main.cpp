@@ -1,6 +1,6 @@
 #ifndef NEXTUBE_DIAG
-// Open firmware for the Rotrics Nextube - milestone 1:
-// six panels, stock themes from LittleFS, correct local time incl. DST.
+// Open firmware for the Rotrics Nextube: clock with the stock themes, NTP with
+// DST, web UI with setup access point, OTA updates with rollback.
 
 #include <Arduino.h>
 #include <LittleFS.h>
@@ -8,9 +8,12 @@
 
 #include "board.h"
 #include "displays.h"
+#include "net.h"
 #include "ota.h"
 #include "settings.h"
 #include "timekeeping.h"
+#include "version.h"
+#include "web.h"
 
 static constexpr const char* kHostname = "nextube";
 
@@ -34,6 +37,23 @@ static void showStatus(const char* msg) {
   }
 }
 
+static void invalidate() { memset(shown, -1, sizeof(shown)); }
+
+// Shown while the setup AP is the only way in: how to join it.
+static void drawSetupScreen() {
+  const String& ssid = net::apSsid();
+  const String& key = net::apKey();
+  const String qr = "WIFI:T:WPA;S:" + ssid + ";P:" + key + ";;";
+  const String netId = ssid.substring(ssid.indexOf('-') + 1);
+  displays.drawLines(0, "WiFi", "Setup", nullptr, TFT_ORANGE);
+  displays.drawQr(1, qr.c_str());
+  displays.drawLines(2, "Network", "Nextube-", netId.c_str());
+  displays.drawLines(3, "Key", key.substring(0, 4).c_str(), key.substring(4).c_str());
+  displays.drawLines(4, "Then", "open", "192.168.4.1");
+  displays.drawLines(5, "", "", "");
+  invalidate();
+}
+
 static void drawClock() {
   struct tm lt;
   const time_t now = time(nullptr);
@@ -50,7 +70,7 @@ static void drawClock() {
 
 void setup() {
   Serial.begin(115200);
-  log_i("Nextube open firmware, built " __DATE__ " " __TIME__);
+  log_i("Nextube open firmware " FW_VERSION ", built " __DATE__ " " __TIME__);
   memset(shown, -1, sizeof(shown));
   ota::checkRollback();  // may switch back to the previous slot and restart
 #ifdef NEXTUBE_CRASH_TEST
@@ -76,26 +96,49 @@ void setup() {
 
   timekeeping::begin(settings.tz.c_str(), settings.ntp1.c_str(), settings.ntp2.c_str());
 
-  if (settings.ssid.length()) {
-    WiFi.mode(WIFI_STA);
-    WiFi.setHostname(kHostname);
-    WiFi.setAutoReconnect(true);
-    WiFi.begin(settings.ssid.c_str(), settings.password.c_str());
-  }
+  net::begin(kHostname);
   ota::begin(kHostname);
-  if (!timekeeping::valid()) showStatus(settings.ssid.length() ? " WIFI " : "NOWIFI");
+  web::begin();
+  if (!timekeeping::valid() && !net::showSetupScreen()) showStatus(" WIFI ");
+}
+
+// Re-apply settings changed through the web UI.
+static void applySettings() {
+  // Initialised on the first call (before any change): what is active now.
+  static String tz = settings.tz, ntp1 = settings.ntp1, ntp2 = settings.ntp2;
+  static uint32_t applied = 0;
+  if (settings.revision == applied) return;
+  applied = settings.revision;
+  displays.setBrightness(settings.brightness);
+  if (tz != settings.tz || ntp1 != settings.ntp1 || ntp2 != settings.ntp2) {
+    tz = settings.tz;
+    ntp1 = settings.ntp1;
+    ntp2 = settings.ntp2;
+    timekeeping::configure(tz.c_str(), ntp1.c_str(), ntp2.c_str());
+  }
+  invalidate();  // theme or 12/24h may have changed
 }
 
 void loop() {
   timekeeping::loop();
+  net::loop();
   ota::loop();
-  if (ota::takeDisplayDirty()) memset(shown, -1, sizeof(shown));  // force full redraw
+  web::loop();
+  applySettings();
+  if (ota::takeDisplayDirty()) invalidate();  // force full redraw
 
-  static wl_status_t lastWifi = WL_IDLE_STATUS;
-  const wl_status_t w = WiFi.status();
-  if (w != lastWifi) {
-    lastWifi = w;
-    if (w == WL_CONNECTED) log_i("Wi-Fi up, IP %s", WiFi.localIP().toString().c_str());
+  static bool setupShown = false;
+  const bool screenChanged = net::takeScreenDirty();
+  if (net::showSetupScreen()) {
+    if (!setupShown || screenChanged) drawSetupScreen();
+    setupShown = true;
+    delay(5);
+    return;
+  }
+  if (setupShown) {
+    setupShown = false;
+    invalidate();
+    if (!timekeeping::valid()) showStatus(" WIFI ");
   }
 
   static time_t lastDrawn = 0;
@@ -104,7 +147,7 @@ void loop() {
     lastDrawn = now;
     drawClock();
   }
-  delay(20);
+  delay(5);
 }
 
 #endif  // NEXTUBE_DIAG

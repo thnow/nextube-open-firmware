@@ -14,6 +14,11 @@ class Displays {
 
   // Simple text fallback (e.g. status messages, missing theme files).
   void drawText(uint8_t index, const char* text, uint16_t fg = TFT_WHITE, uint16_t bg = TFT_BLACK);
+  // Up to three centred lines; each uses the largest font that fits.
+  void drawLines(uint8_t index, const char* l1, const char* l2 = nullptr, const char* l3 = nullptr,
+                 uint16_t fg = TFT_WHITE);
+  // QR code (black on white), as large as fits the panel width.
+  bool drawQr(uint8_t index, const char* text);
   void fill(uint8_t index, uint16_t color);
   void fillAll(uint16_t color);
 

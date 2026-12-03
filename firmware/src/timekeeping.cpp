@@ -15,6 +15,8 @@ RTC_PCF8563 rtc;
 bool rtcOk = false;
 volatile bool syncedFlag = false;   // set from the SNTP task
 bool everSynced = false;
+// SNTP keeps the server name pointers, so they need stable storage.
+char tzBuf[64], ntpBuf1[64], ntpBuf2[64];
 
 // Anything before this is certainly wrong (RTC lost power, bogus NTP reply).
 constexpr time_t kMinPlausible = 1735689600;  // 2025-01-01T00:00:00Z
@@ -22,6 +24,15 @@ constexpr time_t kMinPlausible = 1735689600;  // 2025-01-01T00:00:00Z
 void onSntpSync(struct timeval*) { syncedFlag = true; }
 
 }  // namespace
+
+void configure(const char* tz, const char* ntp1, const char* ntp2) {
+  strlcpy(tzBuf, tz, sizeof(tzBuf));
+  strlcpy(ntpBuf1, ntp1, sizeof(ntpBuf1));
+  strlcpy(ntpBuf2, ntp2, sizeof(ntpBuf2));
+  // configTzTime stops SNTP, sets the servers and TZ, and restarts it.
+  configTzTime(tzBuf, ntpBuf1, ntpBuf2);
+  log_i("time zone %s, NTP %s / %s", tzBuf, ntpBuf1, ntpBuf2);
+}
 
 void begin(const char* tz, const char* ntp1, const char* ntp2) {
   setenv("TZ", tz, 1);
@@ -46,7 +57,7 @@ void begin(const char* tz, const char* ntp1, const char* ntp2) {
   // unlike the NTPClient library used by the stock firmware.
   sntp_set_time_sync_notification_cb(onSntpSync);
   sntp_set_sync_interval(60 * 60 * 1000);  // hourly
-  configTzTime(tz, ntp1, ntp2);
+  configure(tz, ntp1, ntp2);
 }
 
 void loop() {

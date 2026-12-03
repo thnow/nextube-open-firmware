@@ -19,6 +19,12 @@ void begin(const char* hostname);
 // Call from loop(): handles OTA requests and ends the trial when healthy.
 void loop();
 
+// Mark the image that was just written (e.g. by the web upload) as "on trial".
+void armTrial();
+
+// Status text on the panels during an update (sets the display-dirty flag).
+void showText(const char* msg);
+
 // True once after OTA drew status text on the panels (caller must redraw).
 bool takeDisplayDirty();
 

@@ -11,6 +11,8 @@
 namespace timekeeping {
 
 void begin(const char* tz, const char* ntp1, const char* ntp2);
+// Apply a new time zone / NTP servers at runtime (strings are copied).
+void configure(const char* tz, const char* ntp1, const char* ntp2);
 void loop();          // call regularly; writes NTP time back to the RTC
 bool valid();         // true once we have a plausible time (RTC or NTP)
 bool ntpSynced();
