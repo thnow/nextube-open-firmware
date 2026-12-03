@@ -22,6 +22,19 @@ struct Settings {
   String ntp1 = "pool.ntp.org";
   String ntp2 = "time.cloudflare.com";
 
+  // RGB LEDs under the panels. Modes: off, static, breath, rainbow.
+  String ledMode = "off";
+  uint8_t ledBrightness = 60;  // 0..100
+  uint8_t ledColors[6][3] = {{200, 0, 0}, {0, 200, 0}, {0, 0, 200}, {110, 100, 0}, {0, 200, 200}, {200, 0, 200}};
+
+  // Night mode: between nightStart and nightEnd (minutes after local midnight)
+  // the panels use nightBrightness (0 = off) and optionally the LEDs go dark.
+  bool nightEnabled = false;
+  uint16_t nightStart = 22 * 60 + 30;
+  uint16_t nightEnd = 7 * 60;
+  uint8_t nightBrightness = 5;
+  bool nightLedsOff = true;
+
   // Web UI admin password: PBKDF2-HMAC-SHA256, hex. Empty = not set yet.
   String adminSalt;
   String adminHash;
@@ -32,12 +45,17 @@ struct Settings {
  private:
   mutable std::vector<String> themeCache_;
   mutable bool themesScanned_ = false;
+  uint32_t saveDueMs_ = 0;
 
  public:
 
   void load();
   bool save();
   void changed() { revision++; }
+  // Save a few seconds later (coalesces bursts, e.g. touch brightness steps).
+  void saveSoon() { saveDueMs_ = millis() + 5000; }
+  void loop();
+  static bool validLedMode(const String& m);
 
   String digitPath(uint8_t digit) const;
   bool themeExists(const String& name) const;

@@ -11,6 +11,23 @@ static constexpr const char* kOwnDir = "/oss";
 static constexpr const char* kOwnFile = "/oss/settings.json";
 static constexpr const char* kThemesDir = "/images/themes";
 
+static int parseHhMm(const char* s) {
+  int h, m;
+  if (!s || sscanf(s, "%d:%d", &h, &m) != 2 || h < 0 || h > 23 || m < 0 || m > 59) return -1;
+  return h * 60 + m;
+}
+
+static String fmtHhMm(uint16_t minutes) {
+  char b[6];
+  snprintf(b, sizeof(b), "%02u:%02u", minutes / 60, minutes % 60);
+  return b;
+}
+
+static void readColors(JsonArrayConst arr, uint8_t (&out)[6][3]) {
+  for (size_t i = 0; i < 6 && i < arr.size(); i++)
+    for (size_t k = 0; k < 3; k++) out[i][k] = arr[i][k] | out[i][k];
+}
+
 static bool readJson(const char* path, JsonDocument& doc) {
   if (!LittleFS.exists(path)) return false;
   File f = LittleFS.open(path, "r");
@@ -43,6 +60,13 @@ void Settings::load() {
       hour24 = strcmp(app["type"] | "24H", "12H") != 0;
       break;
     }
+    // Stock LED settings: backlight_onoff ON/OFF, backlight_mode Solid/Breath/
+    // Spectrum, backlight_RGB = 6 colours, led_brightness 0..100.
+    const bool on = strcmp(stock["backlight_onoff"] | "OFF", "ON") == 0;
+    const char* mode = stock["backlight_mode"] | "Solid";
+    ledMode = !on ? "off" : strcmp(mode, "Breath") == 0 ? "breath" : "static";
+    ledBrightness = constrain(stock["led_brightness"] | 60, 0, 100);
+    readColors(stock["backlight_RGB"], ledColors);
   } else {
     log_w("no /config.json");
   }
@@ -59,6 +83,20 @@ void Settings::load() {
     if (own["wifi"]["ssid"].is<const char*>()) {
       ssid = own["wifi"]["ssid"].as<const char*>();
       password = own["wifi"]["password"] | "";
+    }
+    if (own["leds"].is<JsonObject>()) {
+      const String m = own["leds"]["mode"] | ledMode.c_str();
+      if (validLedMode(m)) ledMode = m;
+      ledBrightness = constrain(own["leds"]["brightness"] | (int)ledBrightness, 0, 100);
+      readColors(own["leds"]["colors"], ledColors);
+    }
+    if (own["night"].is<JsonObject>()) {
+      nightEnabled = own["night"]["enabled"] | false;
+      const int s = parseHhMm(own["night"]["start"]), e = parseHhMm(own["night"]["end"]);
+      if (s >= 0) nightStart = s;
+      if (e >= 0) nightEnd = e;
+      nightBrightness = constrain(own["night"]["brightness"] | (int)nightBrightness, 0, 100);
+      nightLedsOff = own["night"]["leds_off"] | true;
     }
     adminSalt = own["admin"]["salt"] | "";
     adminHash = own["admin"]["hash"] | "";
@@ -88,6 +126,15 @@ bool Settings::save() {
     doc["wifi"]["ssid"] = ssid;
     doc["wifi"]["password"] = password;
   }
+  doc["leds"]["mode"] = ledMode;
+  doc["leds"]["brightness"] = ledBrightness;
+  for (uint8_t i = 0; i < 6; i++)
+    for (uint8_t k = 0; k < 3; k++) doc["leds"]["colors"][i][k] = ledColors[i][k];
+  doc["night"]["enabled"] = nightEnabled;
+  doc["night"]["start"] = fmtHhMm(nightStart);
+  doc["night"]["end"] = fmtHhMm(nightEnd);
+  doc["night"]["brightness"] = nightBrightness;
+  doc["night"]["leds_off"] = nightLedsOff;
   if (hasAdminPassword()) {
     doc["admin"]["salt"] = adminSalt;
     doc["admin"]["hash"] = adminHash;
@@ -111,6 +158,17 @@ bool Settings::save() {
   }
   log_i("settings saved");
   return true;
+}
+
+void Settings::loop() {
+  if (saveDueMs_ && (int32_t)(millis() - saveDueMs_) >= 0) {
+    saveDueMs_ = 0;
+    save();
+  }
+}
+
+bool Settings::validLedMode(const String& m) {
+  return m == "off" || m == "static" || m == "breath" || m == "rainbow";
 }
 
 String Settings::digitPath(uint8_t digit) const {

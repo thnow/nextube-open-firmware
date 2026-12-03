@@ -12,6 +12,7 @@ namespace {
 constexpr uint32_t kApAfterMs = 60 * 1000;       // no station link this long -> open AP
 constexpr uint32_t kApCloseAfterMs = 30 * 1000;  // station up this long -> close AP
 constexpr uint32_t kRetryMs = 3 * 60 * 1000;     // station retry while AP is idle
+constexpr uint32_t kManualIdleMs = 10 * 60 * 1000;  // manual setup AP without clients
 
 const IPAddress kApIp(192, 168, 4, 1);
 
@@ -31,6 +32,9 @@ uint32_t lastStaOkMs = 0;
 uint32_t staUpSinceMs = 0;
 uint32_t lastRetryMs = 0;
 uint32_t closeAtMs = 0;  // explicit "finish setup"
+bool manual = false;     // opened on request (touch)
+uint32_t apSinceMs = 0;
+uint32_t lastApClientMs = 0;
 std::vector<ScanResult> scanCache;
 
 void scanBeforeAp() {
@@ -71,7 +75,7 @@ void startAp() {
   dns.start(53, "*", kApIp);
   apOn = true;
   screenDirty = true;
-  lastRetryMs = millis();
+  lastRetryMs = apSinceMs = lastApClientMs = millis();
   log_w("setup AP %s up (key %s), http://%s/", apName.c_str(), apPass.c_str(),
         kApIp.toString().c_str());
 }
@@ -82,6 +86,7 @@ void stopAp() {
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
   apOn = false;
+  manual = false;
   closeAtMs = 0;
   screenDirty = true;
   log_i("setup AP closed");
@@ -147,8 +152,11 @@ void loop() {
   }
 
   dns.processNextRequest();
+  if (WiFi.softAPgetStationNum() > 0) lastApClientMs = now;
   if (closeAtMs && (int32_t)(now - closeAtMs) >= 0) {
     stopAp();
+  } else if (manual) {
+    if (now - lastApClientMs > kManualIdleMs) stopAp();
   } else if (up && settings.ssid.length() && now - staUpSinceMs > kApCloseAfterMs) {
     stopAp();
   } else if (!up && settings.ssid.length() && !forceSetup && WiFi.softAPgetStationNum() == 0 &&
@@ -169,7 +177,19 @@ bool staConnected() { return WiFi.status() == WL_CONNECTED; }
 bool apActive() { return apOn; }
 const String& apSsid() { return apName; }
 const String& apKey() { return apPass; }
-bool showSetupScreen() { return apOn && !everConnected; }
+bool showSetupScreen() { return apOn && (!everConnected || manual); }
+
+void openSetup() {
+  if (apOn) {
+    manual = true;
+    screenDirty = true;
+    return;
+  }
+  manual = true;
+  startAp();
+}
+
+bool manualSetup() { return apOn && manual; }
 
 bool takeScreenDirty() {
   const bool d = screenDirty;

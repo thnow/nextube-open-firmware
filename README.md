@@ -11,8 +11,8 @@ a firmware that runs **side by side** with the stock one. You can switch back
 at any time.
 
 > **Status: early, but working.** Clock with the stock themes, correct local
-> time with DST, a web UI with Wi-Fi setup, and OTA updates with rollback run
-> on real hardware. No desktop client is needed.
+> time with DST, a web UI with Wi-Fi setup, touch pads, LEDs, night mode and
+> OTA updates with rollback run on real hardware. No desktop client is needed.
 > This project is not affiliated with Rotrics. Use at your own risk. Make a full
 > flash backup first (see below).
 
@@ -28,6 +28,7 @@ at any time.
 - [Back up your device first](#back-up-your-device-first)
 - [Building and flashing this firmware](#building-and-flashing-this-firmware)
 - [First setup and web UI](#first-setup-and-web-ui)
+- [Touch pads, LEDs and night mode](#touch-pads-leds-and-night-mode)
 - [Updates over Wi-Fi (OTA)](#updates-over-wi-fi-ota)
 - [Configuration](#configuration)
 - [Switching between stock and open firmware](#switching-between-stock-and-open-firmware)
@@ -70,9 +71,9 @@ All values were recovered from stock firmware 1.2.1 (see
 | Display CS 1…6 | 33, 26, 21, 0, 5, 18 | one per display, driven manually (`TFT_CS = -1`) |
 | Backlight | 19 | LEDC PWM, 25 kHz, 8 bit, **active low** |
 | I²C SDA / SCL | 23 / 22 | 100 kHz; PCF8563 RTC + SHT30 |
-| WS2812 data | 32 | 6 LEDs |
+| WS2812 data | 32 | 6 LEDs, GRB order, left to right |
 | Speaker | 25 | internal DAC1 (`i2s_set_dac_mode(I2S_DAC_CHANNEL_RIGHT_EN)`) |
-| Touch buttons | 4, 2, 15 | T0, T2, T3; Button2 library with `isCapacitive = true` |
+| Touch buttons | 4, 2, 15 | left, middle, right (T0, T2, T3): the metal inlays in the wood in front of the displays. Stock fw: Button2 with `isCapacitive = true` |
 
 Display driver details: TFT_eSPI `ST7735_DRIVER`, `tft.begin(INITR_REDTAB160x80)`
 (24 px column offset), rotation 0, SPI at 40 MHz. All panels are initialised at
@@ -283,6 +284,8 @@ The stock firmware, NVS and the filesystem are untouched.
   switches automatically. Writes **UTC** back to the RTC after every sync.
 - Shows HH MM SS using the theme's digit JPEGs (only changed digits are redrawn)
 - Web UI with password, Wi-Fi setup access point with captive portal
+- Touch pads (theme, brightness, LEDs, displays off, setup Wi-Fi), RGB LED
+  effects, night mode
 - OTA updates (browser upload or `pio`) with automatic rollback
 - mDNS: `http://nextube.local/`
 
@@ -325,6 +328,8 @@ Open `http://nextube.local/` (or the IP address). User name `admin`.
 
 - Status: time, NTP, Wi-Fi, firmware version and slot, uptime
 - Clock: theme, 12/24 h, brightness (live preview)
+- LEDs: effect, colour per LED, brightness
+- Night mode: time window, display brightness at night, LEDs off
 - Time: time zone (preselected from your browser) or any POSIX TZ string, NTP servers
 - Wi-Fi: scan and connect
 - Firmware update: upload a `firmware.bin`; it runs on trial with rollback
@@ -352,7 +357,7 @@ Basic auth as above.
 | Method | Path | |
 |---|---|---|
 | GET | `/api/status` | time, Wi-Fi, AP, version, slot, uptime |
-| GET | `/api/settings` | theme (+ list of themes), `hour24`, `brightness`, `tz`, `tz_name`, `ntp` |
+| GET | `/api/settings` | theme (+ list of themes), `hour24`, `brightness`, `tz`, `tz_name`, `ntp`, `leds` (`mode`, `brightness`, `colors` as `#rrggbb`), `night` (`enabled`, `start`, `end` as `HH:MM`, `brightness`, `leds_off`) |
 | POST | `/api/settings` | any subset of the above; `"save": false` applies without saving (brightness preview) |
 | GET | `/api/wifi/scan` | `{"scanning":true}` while a scan runs, then `{"networks":[…]}` |
 | POST | `/api/wifi` | `{"ssid","password"}`: save and connect |
@@ -360,6 +365,9 @@ Basic auth as above.
 | POST | `/api/setup/finish` | close the setup AP now |
 | POST | `/api/reboot` | restart |
 | POST | `/api/update` | multipart upload of a `firmware.bin` |
+| GET | `/api/debug/touch` | raw touch readings, baselines, pressed state |
+| POST | `/api/debug/touchviz` | `{"seconds"}`: LEDs show live how strongly each pad reacts |
+| POST | `/api/debug/leds` | `{"colors":[[r,g,b]×6],"seconds"}`: set the LEDs directly |
 
 ```sh
 curl -u admin:PASSWORD http://nextube.local/api/status
@@ -379,6 +387,48 @@ PLATFORMIO_BUILD_FLAGS="-DNEXTUBE_FORCE_SETUP -DNEXTUBE_FORCE_SETUP_KEEP_STA" pi
 
 Careful: with plain `NEXTUBE_FORCE_SETUP` the Nextube leaves your network on
 every restart, so the next update has to go through the setup AP or USB.
+
+---
+
+## Touch pads, LEDs and night mode
+
+### Touch pads
+
+The three metal inlays in front of the displays are capacitive touch pads.
+
+| Pad | Tap | Hold |
+|---|---|---|
+| Left | previous theme | darker (5 % steps, repeats while held) |
+| Middle | LEDs on/off | 1 s: displays off/on · **8 s: open the setup Wi-Fi** |
+| Right | next theme | brighter |
+
+While the displays are off, or dimmed by night mode, the first touch only
+wakes them (for 30 s in night mode) and does nothing else. A setup Wi-Fi opened
+by touch shows the setup screen; tap any pad to close it again. It also closes
+after 10 minutes without a connected phone. Changes made by touch are saved
+after 5 s.
+
+Measured on one device: a finger on a pad lowers the ESP32 touch reading by
+45-85 % (idle noise below 3 %). The firmware counts a press at 30 % below the
+pad's own baseline and a release only once the reading is back within 12 % for
+100 ms. A resting finger gives a weaker, noisier signal than a tap, and with a
+tighter release threshold a hold broke up into several taps. The baseline
+follows slow drift while the pad is not touched. `POST /api/debug/touchviz`
+shows the signal on the LEDs (red = signal, green = counted as pressed), which
+helps if another device behaves differently.
+
+### LEDs
+
+Six WS2812 LEDs under the displays. Effects: off, static colours (one per LED),
+breathing, rainbow. Brightness is perceptual (quadratic). The first start takes
+over the stock settings (`backlight_onoff`, `backlight_mode`, `backlight_RGB`,
+`led_brightness`). The stock "Spectrum" (music) mode is not implemented.
+
+### Night mode
+
+Between two times (the window may wrap past midnight) the displays use their
+own brightness (0 = off), and the LEDs can go dark. It only takes effect once
+the time is known (RTC or NTP).
 
 ---
 
@@ -498,7 +548,7 @@ Notes:
 - [x] Web UI and HTTP API with authentication (settings, Wi-Fi, firmware upload)
 - [x] Wi-Fi setup without the stock firmware (setup AP, QR code, captive portal)
 - [ ] Theme upload and custom themes through the web UI
-- [ ] Touch buttons, WS2812 LEDs, brightness schedule / night mode
+- [x] Touch pads, WS2812 LED effects, night mode
 - [ ] SHT30 temperature/humidity, weather
 - [ ] MQTT / Home Assistant integration
 - [ ] Optional HTTPS

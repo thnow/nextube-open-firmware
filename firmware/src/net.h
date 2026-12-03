@@ -26,6 +26,12 @@ struct ScanResult {
 // setup page uses this list instead of a live scan.
 const std::vector<ScanResult>& setupScanResults();
 
+// Open the setup AP on request (touch: hold the middle pad), even while the
+// home network works. Shows the setup screen; closes after "Finish setup",
+// another request, or 10 minutes without a phone connected.
+void openSetup();
+bool manualSetup();
+
 // Close the setup AP shortly (after the HTTP response has gone out).
 void finishSetup();
 

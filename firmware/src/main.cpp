@@ -8,10 +8,13 @@
 
 #include "board.h"
 #include "displays.h"
+#include "leds.h"
 #include "net.h"
 #include "ota.h"
+#include "power.h"
 #include "settings.h"
 #include "timekeeping.h"
+#include "touch.h"
 #include "version.h"
 #include "web.h"
 
@@ -82,6 +85,7 @@ void setup() {
 #endif
 
   displays.begin();
+  leds::begin();
 
   // Mount read-only in spirit: never format, the partition holds all themes.
   if (!LittleFS.begin(false, "/littlefs", 10, "spiffs")) {
@@ -96,6 +100,7 @@ void setup() {
 
   timekeeping::begin(settings.tz.c_str(), settings.ntp1.c_str(), settings.ntp2.c_str());
 
+  touch::begin();
   net::begin(kHostname);
   ota::begin(kHostname);
   web::begin();
@@ -109,7 +114,6 @@ static void applySettings() {
   static uint32_t applied = 0;
   if (settings.revision == applied) return;
   applied = settings.revision;
-  displays.setBrightness(settings.brightness);
   if (tz != settings.tz || ntp1 != settings.ntp1 || ntp2 != settings.ntp2) {
     tz = settings.tz;
     ntp1 = settings.ntp1;
@@ -119,12 +123,86 @@ static void applySettings() {
   invalidate();  // theme or 12/24h may have changed
 }
 
+static void stepTheme(int dir) {
+  const auto& all = settings.themes();
+  if (all.empty()) return;
+  int i = 0;
+  for (size_t k = 0; k < all.size(); k++)
+    if (all[k] == settings.theme) i = k;
+  i = (i + dir + (int)all.size()) % all.size();
+  settings.theme = all[i];
+  log_i("theme %s", settings.theme.c_str());
+  settings.changed();
+  settings.saveSoon();
+}
+
+static void stepBrightness(int delta) {
+  settings.brightness = constrain((int)settings.brightness + delta, 1, 100);
+  settings.changed();
+  settings.saveSoon();
+}
+
+static void toggleLeds() {
+  static String lastOn = "static";
+  if (settings.ledMode == "off") {
+    settings.ledMode = lastOn;
+  } else {
+    lastOn = settings.ledMode;
+    settings.ledMode = "off";
+  }
+  log_i("LEDs %s", settings.ledMode.c_str());
+  settings.changed();
+  settings.saveSoon();
+}
+
+// Touch pads, left to right: 0 = left, 1 = middle, 2 = right.
+//   left   click: previous theme      hold: darker (repeats)
+//   middle click: LEDs on/off         hold 1 s: panels off/on, hold 8 s: setup Wi-Fi
+//   right  click: next theme          hold: brighter (repeats)
+// While the panels are off or dimmed by night mode, the first touch only wakes them.
+static void handleTouch(const touch::Press& p) {
+  using touch::Event;
+  log_i("touch pad %u: %s", p.pad, touch::eventName(p.event));
+  if (net::manualSetup()) {  // any click closes a setup AP opened by touch
+    if (p.event == Event::Click) net::finishSetup();
+    return;
+  }
+  if (p.pad == 1 && p.event == Event::VeryLong) {
+    power::setDisplaysOff(false);
+    net::openSetup();
+    return;
+  }
+  // Repeat/VeryLong continue a press that already woke the clock (or not):
+  // they must not count as a new touch.
+  if (p.event != Event::Repeat && p.event != Event::VeryLong && power::wake()) return;
+  const bool hold = p.event == Event::Long || p.event == Event::Repeat;
+  switch (p.pad) {
+    case 0:
+      if (p.event == Event::Click) stepTheme(-1);
+      if (hold) stepBrightness(-5);
+      break;
+    case 1:
+      if (p.event == Event::Click) toggleLeds();
+      if (p.event == Event::Long) power::setDisplaysOff(true);
+      break;
+    case 2:
+      if (p.event == Event::Click) stepTheme(+1);
+      if (hold) stepBrightness(+5);
+      break;
+  }
+}
+
 void loop() {
   timekeeping::loop();
   net::loop();
   ota::loop();
   web::loop();
   applySettings();
+  settings.loop();
+  touch::loop();
+  for (touch::Press p; touch::next(p);) handleTouch(p);
+  power::loop();
+  leds::loop();
   if (ota::takeDisplayDirty()) invalidate();  // force full redraw
 
   static bool setupShown = false;

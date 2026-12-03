@@ -10,10 +10,14 @@
 #include <mbedtls/pkcs5.h>
 #include <mbedtls/sha256.h>
 
+#include "leds.h"
 #include "net.h"
 #include "ota.h"
+#include "power.h"
+#include "board.h"
 #include "settings.h"
 #include "timekeeping.h"
+#include "touch.h"
 #include "version.h"
 #include "web_ui.h"
 
@@ -191,6 +195,8 @@ void handleStatus() {
     w["ip"] = WiFi.localIP().toString();
     w["rssi"] = WiFi.RSSI();
   }
+  doc["night_active"] = power::nightActive();
+  doc["displays_off"] = power::displaysOff();
   doc["ap"]["active"] = net::apActive();
   doc["ap"]["ssid"] = net::apSsid();
   sendJson(200, doc);
@@ -206,6 +212,41 @@ void fillSettings(JsonDocument& doc) {
   doc["tz_name"] = settings.tzName;
   doc["ntp"][0] = settings.ntp1;
   doc["ntp"][1] = settings.ntp2;
+  JsonObject l = doc["leds"].to<JsonObject>();
+  l["mode"] = settings.ledMode;
+  l["brightness"] = settings.ledBrightness;
+  for (uint8_t i = 0; i < 6; i++) {
+    char hex[8];
+    const uint8_t* c = settings.ledColors[i];
+    snprintf(hex, sizeof(hex), "#%02x%02x%02x", c[0], c[1], c[2]);
+    l["colors"].add(hex);
+  }
+  JsonObject n = doc["night"].to<JsonObject>();
+  char hhmm[6];
+  n["enabled"] = settings.nightEnabled;
+  snprintf(hhmm, sizeof(hhmm), "%02u:%02u", settings.nightStart / 60, settings.nightStart % 60);
+  n["start"] = hhmm;
+  snprintf(hhmm, sizeof(hhmm), "%02u:%02u", settings.nightEnd / 60, settings.nightEnd % 60);
+  n["end"] = hhmm;
+  n["brightness"] = settings.nightBrightness;
+  n["leds_off"] = settings.nightLedsOff;
+}
+
+int parseTime(const char* s) {
+  int h, m;
+  if (!s || sscanf(s, "%d:%d", &h, &m) != 2 || h < 0 || h > 23 || m < 0 || m > 59) return -1;
+  return h * 60 + m;
+}
+
+bool parseHexColor(const char* s, uint8_t out[3]) {
+  if (!s || s[0] != '#' || strlen(s) != 7) return false;
+  char* end;
+  const uint32_t v = strtoul(s + 1, &end, 16);
+  if (*end) return false;
+  out[0] = v >> 16;
+  out[1] = v >> 8;
+  out[2] = v;
+  return true;
 }
 
 void handleGetSettings() {
@@ -240,6 +281,35 @@ void handlePostSettings() {
     if (!validHostOrTz(a) || strlen(b) >= 64) return sendError(400, "bad_ntp");
     settings.ntp1 = a;
     settings.ntp2 = *b ? b : a;
+  }
+  if (in["leds"].is<JsonObject>()) {
+    JsonObject l = in["leds"];
+    if (l["mode"].is<const char*>()) {
+      const String m = l["mode"].as<const char*>();
+      if (!Settings::validLedMode(m)) return sendError(400, "bad_led_mode");
+      settings.ledMode = m;
+    }
+    if (l["brightness"].is<int>()) settings.ledBrightness = constrain(l["brightness"].as<int>(), 0, 100);
+    if (l["colors"].is<JsonArray>()) {
+      uint8_t c[6][3];
+      memcpy(c, settings.ledColors, sizeof(c));
+      JsonArray arr = l["colors"];
+      for (size_t i = 0; i < 6 && i < arr.size(); i++)
+        if (!parseHexColor(arr[i], c[i])) return sendError(400, "bad_color");
+      memcpy(settings.ledColors, c, sizeof(c));
+    }
+  }
+  if (in["night"].is<JsonObject>()) {
+    JsonObject n = in["night"];
+    if (n["enabled"].is<bool>()) settings.nightEnabled = n["enabled"];
+    if (!n["start"].isNull() || !n["end"].isNull()) {
+      const int s = parseTime(n["start"] | ""), e = parseTime(n["end"] | "");
+      if (s < 0 || e < 0) return sendError(400, "bad_time");
+      settings.nightStart = s;
+      settings.nightEnd = e;
+    }
+    if (n["brightness"].is<int>()) settings.nightBrightness = constrain(n["brightness"].as<int>(), 0, 100);
+    if (n["leds_off"].is<bool>()) settings.nightLedsOff = n["leds_off"];
   }
   // Brightness previews are not persisted on every slider move.
   const bool persist = in["save"] | true;
@@ -326,6 +396,44 @@ void handleFinishSetup() {
   out["ok"] = true;
   sendJson(200, out);
   net::finishSetup();
+}
+
+// --- hardware diagnostics (used to map pads and LEDs) ---
+void handleDebugTouch() {
+  if (!requireAuth()) return;
+  JsonDocument doc;
+  for (uint8_t i = 0; i < touch::kNumPads; i++) {
+    JsonObject o = doc["pads"].add<JsonObject>();
+    o["gpio"] = board::kTouchPins[i];
+    o["raw"] = touch::raw(i);
+    o["baseline"] = touch::baseline(i);
+    o["down"] = touch::down(i);
+  }
+  sendJson(200, doc);
+}
+
+void handleDebugLeds() {
+  if (!requireAuth()) return;
+  JsonDocument in;
+  if (!parseBody(in)) return;
+  uint8_t c[board::kNumLeds][3] = {};
+  JsonArray arr = in["colors"];
+  for (uint8_t i = 0; i < board::kNumLeds && i < arr.size(); i++)
+    for (uint8_t k = 0; k < 3; k++) c[i][k] = arr[i][k] | 0;
+  leds::showOverride(c, (in["seconds"] | 30) * 1000);
+  JsonDocument out;
+  out["ok"] = true;
+  sendJson(200, out);
+}
+
+void handleDebugTouchViz() {
+  if (!requireAuth()) return;
+  JsonDocument in;
+  if (!parseBody(in)) return;
+  leds::touchViz((in["seconds"] | 300) * 1000);
+  JsonDocument out;
+  out["ok"] = true;
+  sendJson(200, out);
 }
 
 void handleReboot() {
@@ -432,6 +540,9 @@ void begin() {
   server.on("/api/password", HTTP_POST, handlePassword);
   server.on("/api/reboot", HTTP_POST, handleReboot);
   server.on("/api/setup/finish", HTTP_POST, handleFinishSetup);
+  server.on("/api/debug/touch", HTTP_GET, handleDebugTouch);
+  server.on("/api/debug/leds", HTTP_POST, handleDebugLeds);
+  server.on("/api/debug/touchviz", HTTP_POST, handleDebugTouchViz);
   server.on("/api/update", HTTP_POST, handleUploadDone, handleUploadData);
   server.onNotFound(handleNotFound);
   server.begin();

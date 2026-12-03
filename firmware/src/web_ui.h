@@ -14,7 +14,7 @@ main{max-width:640px;margin:auto;padding:16px}h1{font-size:22px;margin:4px 0 16p
 h2{font-size:16px;margin:0 0 12px}section{background:var(--card);border-radius:10px;padding:16px;margin-bottom:14px}
 label{display:block;margin:10px 0 4px;color:var(--mut);font-size:13px}
 input,select,button{font:inherit;color:inherit}input[type=text],input[type=password],select{width:100%;padding:9px;border-radius:7px;border:1px solid #3a3a3a;background:#151515}
-input[type=range]{width:100%}button{background:var(--acc);color:#111;border:0;border-radius:7px;padding:9px 16px;margin-top:12px;cursor:pointer;font-weight:600}
+input[type=range]{width:100%}input[type=color]{width:100%;height:38px;padding:2px;border:1px solid #3a3a3a;border-radius:7px;background:#151515}input[type=time]{width:100%;padding:8px;border-radius:7px;border:1px solid #3a3a3a;background:#151515;color:inherit}a{color:var(--acc)}button{background:var(--acc);color:#111;border:0;border-radius:7px;padding:9px 16px;margin-top:12px;cursor:pointer;font-weight:600}
 button.sec{background:#333;color:var(--fg)}button:disabled{opacity:.5}
 .row{display:flex;gap:10px;align-items:center}.row>*{flex:1}.msg{margin-top:10px;font-size:14px;min-height:1em}
 .msg.err{color:var(--err)}.msg.ok{color:var(--ok)}.kv{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;font-size:14px}
@@ -41,6 +41,27 @@ Set an admin password and choose your Wi-Fi network below.</div>
 <label><input type="checkbox" id="hour24"> 24-hour format</label>
 <label>Brightness <span id="brVal"></span></label><input type="range" id="brightness" min="0" max="100">
 <div class="msg" id="clockMsg"></div></section>
+
+<section><h2>LEDs</h2>
+<label>Effect</label><select id="ledMode"><option value="off">Off</option><option value="static">Static colours</option>
+<option value="breath">Breathing</option><option value="rainbow">Rainbow</option></select>
+<div id="ledColorBox"><label>Colours (left to right)</label><div class="row" id="ledColors"></div>
+<small><a href="#" id="ledSame">Use the first colour for all</a></small></div>
+<label>LED brightness <span id="ledBrVal"></span></label><input type="range" id="ledBr" min="0" max="100">
+<div class="msg" id="ledMsg"></div></section>
+
+<section><h2>Night mode</h2>
+<label><input type="checkbox" id="nightOn"> Dim the clock at night</label>
+<div class="row"><div><label>From</label><input type="time" id="nightStart"></div><div><label>To</label><input type="time" id="nightEnd"></div></div>
+<label>Display brightness at night <span id="nightBrVal"></span> <small>(0 = off)</small></label><input type="range" id="nightBr" min="0" max="100">
+<label><input type="checkbox" id="nightLeds"> LEDs off at night</label>
+<button id="nightSave">Save</button><div class="msg" id="nightMsg"></div>
+<small>Touching any pad wakes the clock for 30 seconds.</small></section>
+
+<section><h2>Touch pads</h2><div class="kv">
+<div>Left</div><div>tap: previous theme · hold: darker</div>
+<div>Middle</div><div>tap: LEDs on/off · hold 1 s: displays off/on · hold 8 s: setup Wi-Fi</div>
+<div>Right</div><div>tap: next theme · hold: brighter</div></div></section>
 
 <section><h2>Time</h2>
 <label>Time zone</label><select id="tzSel"></select>
@@ -114,6 +135,7 @@ function renderStatus(){
    ['IP',w.ip||'-'],['Firmware',`${s.version} (${s.build})`],['Slot',s.slot],
    ['Uptime',Math.floor(s.uptime_s/3600)+' h '+Math.floor(s.uptime_s/60)%60+' min']];
   if(s.ap&&s.ap.active)rows.push(['Setup Wi-Fi',s.ap.ssid]);
+  if(s.displays_off)rows.push(['Displays','off (touch a pad)']);else if(s.night_active)rows.push(['Night mode','active']);
   $('#status').innerHTML=rows.map(r=>`<div>${r[0]}</div><div>${String(r[1]).replace(/</g,'&lt;')}</div>`).join('');
 }
 async function loadStatus(){ST=await api('/api/status');renderStatus();return ST}
@@ -122,7 +144,15 @@ async function loadSettings(){
   const th=$('#theme');th.innerHTML='';for(const t of S.themes)th.add(new Option(t,t));th.value=S.theme;
   $('#hour24').checked=S.hour24;$('#brightness').value=S.brightness;$('#brVal').textContent=S.brightness+' %';
   $('#ntp1').value=S.ntp[0];$('#ntp2').value=S.ntp[1];fillTz();
+  const L=S.leds;$('#ledMode').value=L.mode;$('#ledBr').value=L.brightness;$('#ledBrVal').textContent=L.brightness+' %';
+  const lc=$('#ledColors');lc.innerHTML='';
+  L.colors.forEach((c,i)=>{const e=document.createElement('input');e.type='color';e.value=c;e.oninput=sendColors;lc.appendChild(e)});
+  show($('#ledColorBox'),L.mode==='static'||L.mode==='breath');
+  const N=S.night;$('#nightOn').checked=N.enabled;$('#nightStart').value=N.start;$('#nightEnd').value=N.end;
+  $('#nightBr').value=N.brightness;$('#nightBrVal').textContent=N.brightness+' %';$('#nightLeds').checked=N.leds_off;
 }
+async function setLeds(l,save){try{const r=await api('/api/settings',{leds:l,save:save});S.leds=r.leds;if(save)msg('#ledMsg','Saved.','ok')}catch(e){msg('#ledMsg','Error: '+e.message,'err')}}
+let colT;function sendColors(){clearTimeout(colT);colT=setTimeout(()=>setLeds({colors:[...document.querySelectorAll('#ledColors input')].map(e=>e.value)},true),250)}
 async function init(){
   try{await loadStatus()}catch(e){msg('#pwMsg','Cannot reach the device: '+e.message,'err');show($('#pwCard'),true);return}
   show($('#setupBanner'),ST.setup_client);
@@ -148,6 +178,12 @@ $('#theme').onchange=e=>setClock({theme:e.target.value},1);
 $('#hour24').onchange=e=>setClock({hour24:e.target.checked},1);
 let brT;$('#brightness').oninput=e=>{$('#brVal').textContent=e.target.value+' %';clearTimeout(brT);brT=setTimeout(()=>setClock({brightness:+e.target.value,save:false}),120)};
 $('#brightness').onchange=e=>{clearTimeout(brT);setClock({brightness:+e.target.value},1)};
+$('#ledMode').onchange=e=>{show($('#ledColorBox'),e.target.value==='static'||e.target.value==='breath');setLeds({mode:e.target.value},true)};
+$('#ledSame').onclick=e=>{e.preventDefault();const all=[...document.querySelectorAll('#ledColors input')];all.forEach(x=>x.value=all[0].value);sendColors()};
+let lbT;$('#ledBr').oninput=e=>{$('#ledBrVal').textContent=e.target.value+' %';clearTimeout(lbT);lbT=setTimeout(()=>setLeds({brightness:+e.target.value},false),120)};
+$('#ledBr').onchange=e=>{clearTimeout(lbT);setLeds({brightness:+e.target.value},true)};
+$('#nightBr').oninput=e=>$('#nightBrVal').textContent=e.target.value+' %';
+$('#nightSave').onclick=async()=>{try{const r=await api('/api/settings',{night:{enabled:$('#nightOn').checked,start:$('#nightStart').value,end:$('#nightEnd').value,brightness:+$('#nightBr').value,leds_off:$('#nightLeds').checked}});S.night=r.night;msg('#nightMsg','Saved.','ok');loadStatus()}catch(e){msg('#nightMsg','Error: '+e.message,'err')}};
 $('#tzSel').onchange=e=>show($('#tzCustomBox'),e.target.value==='__custom');
 $('#timeSave').onclick=async()=>{
   const z=$('#tzSel').value;const tz=z==='__custom'?$('#tzCustom').value.trim():ZONES[z];
