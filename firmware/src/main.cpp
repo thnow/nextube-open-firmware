@@ -14,6 +14,7 @@
 #include "net.h"
 #include "ota.h"
 #include "power.h"
+#include "themes.h"
 #include "settings.h"
 #include "timekeeping.h"
 #include "touch.h"
@@ -130,6 +131,9 @@ void setup() {
 
   // Panel order check: each panel shows its index (1..6) for a moment.
   for (uint8_t i = 0; i < board::kNumDisplays; i++) showDigit(i, i + 1);
+  // Count filesystem usage in the background. It holds the LittleFS lock for
+  // ~4.5 s, so start it while the panel check is on screen anyway.
+  themes::begin();
   delay(1500);
 
   timekeeping::begin(settings.tz.c_str(), settings.ntp1.c_str(), settings.ntp2.c_str());

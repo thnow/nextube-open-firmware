@@ -19,6 +19,7 @@ button.sec{background:#333;color:var(--fg)}button:disabled{opacity:.5}
 .row{display:flex;gap:10px;align-items:center}.row>*{flex:1}.msg{margin-top:10px;font-size:14px;min-height:1em}
 .msg.err{color:var(--err)}.msg.ok{color:var(--ok)}.kv{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;font-size:14px}
 .kv div:nth-child(odd){color:var(--mut)}.banner{background:#3b2a12;border:1px solid var(--acc);border-radius:10px;padding:12px 16px;margin-bottom:14px}
+#thPrev canvas{width:44px;height:88px;border-radius:4px;background:#000}.thRow{display:flex;justify-content:space-between;align-items:center;padding:6px 0}.thRow button{margin:0;padding:5px 12px}
 ul.nets{list-style:none;padding:0;margin:8px 0 0}ul.nets li{padding:8px;border-radius:6px;cursor:pointer;display:flex;justify-content:space-between}
 ul.nets li:hover{background:#2a2a2a}.hidden{display:none}small{color:var(--mut)}progress{width:100%;margin-top:10px}
 </style></head><body><main>
@@ -41,6 +42,36 @@ Set an admin password and choose your Wi-Fi network below.</div>
 <label><input type="checkbox" id="hour24"> 24-hour format</label>
 <label>Brightness <span id="brVal"></span></label><input type="range" id="brightness" min="0" max="100">
 <div class="msg" id="clockMsg"></div></section>
+
+<section id="themeCard"><h2>Custom themes</h2>
+<small>Make your own digits. The images are prepared in this browser (80×160 JPEG) and stored on the Nextube.
+The stock themes are never changed.</small>
+<label>Name</label><input type="text" id="thName" placeholder="MyTheme" maxlength="24">
+<div class="row"><button class="sec" id="thTabGen">Generate from a font</button><button class="sec" id="thTabImg">Use my own images</button></div>
+<div id="thGen">
+<div class="row"><div><label>Font</label><select id="thFont">
+<option>Arial Black</option><option>Impact</option><option>Georgia</option><option>Times New Roman</option><option>Courier New</option>
+<option>Trebuchet MS</option><option>Verdana</option><option>Palatino Linotype</option><option>Brush Script MT</option>
+<option value="monospace">Monospace</option><option value="serif">Serif</option><option value="sans-serif" selected>Sans-serif</option></select></div>
+<div><label>or any installed font</label><input type="text" id="thFontOther" placeholder="e.g. DejaVu Sans Mono"></div></div>
+<div class="row"><div><label>Digit colour</label><input type="color" id="thFg" value="#ff9f43"></div>
+<div><label>Glow <span id="thGlowVal"></span></label><input type="range" id="thGlow" min="0" max="30" value="12"></div></div>
+<div class="row"><div><label>Background top</label><input type="color" id="thBg1" value="#2a1300"></div>
+<div><label>Background bottom</label><input type="color" id="thBg2" value="#000000"></div></div>
+<label>Size <span id="thSizeVal"></span></label><input type="range" id="thSize" min="60" max="170" value="130">
+<label><input type="checkbox" id="thBold" checked> Bold</label>
+<label><input type="checkbox" id="thFrame"> Frame</label></div>
+<div id="thImg" class="hidden">
+<small>Choose 10 images (any format and size). A file with a digit in its name (e.g. <code>3.png</code>) becomes that digit;
+otherwise they are used in alphabetical order.</small>
+<input type="file" id="thFiles" accept="image/*" multiple style="margin-top:8px">
+<div class="row"><div><label>Fit</label><select id="thFit"><option value="cover">Fill (crop)</option><option value="contain">Fit (bars)</option>
+<option value="stretch">Stretch</option></select></div><div><label>Bar colour</label><input type="color" id="thBar" value="#000000"></div></div></div>
+<label>Preview</label><div id="thPrev" style="display:flex;gap:4px;flex-wrap:wrap"></div>
+<label><input type="checkbox" id="thUse" checked> Use it right away</label>
+<button id="thCreate">Save to the Nextube</button><progress id="thProg" class="hidden" max="12" value="0"></progress>
+<div class="msg" id="thMsg"></div>
+<label>Your themes</label><div id="thList"><small>none yet</small></div><small id="thFs"></small></section>
 
 <section><h2>LEDs</h2>
 <label>Effect</label><select id="ledMode"><option value="off">Off</option><option value="static">Static colours</option>
@@ -267,5 +298,71 @@ async function waitForReboot(id){
   msg(id,'Device did not come back yet. Reload this page in a minute.','err');
 }
 $('#reboot').onclick=async()=>{if(!confirm('Restart the Nextube?'))return;try{await api('/api/reboot',{});msg('#devMsg','Restarting…','');waitForReboot('#devMsg')}catch(e){msg('#devMsg','Error: '+e.message,'err')}};
+// ---- custom themes ----
+const thCanvas=[];for(let d=0;d<10;d++){const c=document.createElement('canvas');c.width=80;c.height=160;thCanvas.push(c);$('#thPrev').appendChild(c)}
+let thMode='gen',thImages=[];
+function thSetMode(m){thMode=m;show($('#thGen'),m==='gen');show($('#thImg'),m==='img');
+  $('#thTabGen').className=m==='gen'?'':'sec';$('#thTabImg').className=m==='img'?'':'sec';thRender()}
+function thDrawGen(ctx,d){
+  const g=ctx.createLinearGradient(0,0,0,160);g.addColorStop(0,$('#thBg1').value);g.addColorStop(1,$('#thBg2').value);
+  ctx.fillStyle=g;ctx.fillRect(0,0,80,160);
+  const fg=$('#thFg').value;
+  if($('#thFrame').checked){ctx.strokeStyle=fg;ctx.globalAlpha=.45;ctx.lineWidth=2;ctx.beginPath();ctx.roundRect(4,4,72,152,10);ctx.stroke();ctx.globalAlpha=1}
+  const font=$('#thFontOther').value.trim()||$('#thFont').value;
+  ctx.font=`${$('#thBold').checked?'700':'400'} ${$('#thSize').value}px "${font}", sans-serif`;
+  ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle=fg;
+  const glow=+$('#thGlow').value;ctx.shadowColor=fg;ctx.shadowBlur=glow;
+  // measure the real ink box so every font sits in the middle
+  const m=ctx.measureText(String(d));const y=80+(m.actualBoundingBoxAscent-m.actualBoundingBoxDescent)/2;
+  for(let i=0;i<(glow?2:1);i++)ctx.fillText(String(d),40,y);ctx.shadowBlur=0;
+}
+function thDrawImg(ctx,img){
+  ctx.fillStyle=$('#thBar').value;ctx.fillRect(0,0,80,160);if(!img)return;
+  const fit=$('#thFit').value;let w=80,h=160,x=0,y=0;
+  if(fit!=='stretch'){const s=(fit==='cover'?Math.max:Math.min)(80/img.width,160/img.height);w=img.width*s;h=img.height*s;x=(80-w)/2;y=(160-h)/2}
+  ctx.imageSmoothingQuality='high';ctx.drawImage(img,x,y,w,h);
+}
+function thRender(){for(let d=0;d<10;d++){const ctx=thCanvas[d].getContext('2d');ctx.save();if(thMode==='gen')thDrawGen(ctx,d);else thDrawImg(ctx,thImages[d]);ctx.restore()}}
+$('#thTabGen').onclick=()=>thSetMode('gen');$('#thTabImg').onclick=()=>thSetMode('img');
+['thFont','thFontOther','thFg','thGlow','thBg1','thBg2','thSize','thBold','thFrame','thFit','thBar'].forEach(id=>$('#'+id).addEventListener('input',()=>{
+  $('#thGlowVal').textContent=$('#thGlow').value;$('#thSizeVal').textContent=$('#thSize').value+' px';thRender()}));
+$('#thFiles').onchange=async e=>{
+  const files=[...e.target.files].sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true}));thImages=new Array(10);
+  const rest=[];for(const f of files){const m=f.name.match(/\d/);const d=m?+m[0]:-1;if(d>=0&&!thImages[d])thImages[d]=f;else rest.push(f)}
+  for(let d=0;d<10;d++)if(!thImages[d]&&rest.length)thImages[d]=rest.shift();
+  try{for(let d=0;d<10;d++)if(thImages[d])thImages[d]=await createImageBitmap(thImages[d])}catch(err){msg('#thMsg','Cannot read an image: '+err.message,'err')}
+  const n=thImages.filter(Boolean).length;msg('#thMsg',n<10?`Only ${n} of 10 digits have an image.`:'',n<10?'err':'');thRender()};
+const toJpeg=c=>new Promise(res=>c.toBlob(res,'image/jpeg',0.92));
+$('#thCreate').onclick=async()=>{
+  const name=$('#thName').value.trim();
+  if(!/^[A-Za-z0-9_-]{1,24}$/.test(name))return msg('#thMsg','Name: letters, digits, - and _ (max. 24).','err');
+  if(thMode==='img'&&thImages.filter(Boolean).length<10)return msg('#thMsg','Choose 10 images first.','err');
+  const b=$('#thCreate'),p=$('#thProg');b.disabled=true;show(p,true);p.value=0;
+  try{
+    await api('/api/themes/create',{name});p.value=1;
+    for(const d of [1,2,3,4,5,6,7,8,9,0]){  // 0 last: a theme only counts as complete once 0.jpg exists
+      const fd=new FormData();fd.append('file',await toJpeg(thCanvas[d]),d+'.jpg');
+      const r=await fetch(`/api/themes/upload?name=${encodeURIComponent(name)}&digit=${d}`,{method:'POST',body:fd});
+      if(!r.ok){let j={};try{j=await r.json()}catch(e){}throw new Error(`digit ${d}: ${j.error||r.status}`)}
+      p.value++;
+    }
+    const t=await api('/api/themes/finish',{name,use:$('#thUse').checked});p.value=12;
+    msg('#thMsg',`Saved "${name}".`+($('#thUse').checked?' It is on the displays now.':''),'ok');renderThemes(t);await loadSettings();
+  }catch(e){msg('#thMsg','Error: '+e.message,'err')}
+  b.disabled=false;setTimeout(()=>show(p,false),1500);
+};
+function renderThemes(t){
+  const mine=t.themes.filter(x=>x.custom);const l=$('#thList');l.innerHTML=mine.length?'':'<small>none yet</small>';
+  for(const x of mine){const row=document.createElement('div');row.className='thRow';
+    row.innerHTML=`<span></span><span><button class="sec">Use</button> <button class="sec">Delete</button></span>`;
+    row.firstChild.textContent=x.name+(x.name===t.current?'  (active)':'');
+    const [use,del]=row.querySelectorAll('button');
+    use.onclick=async()=>{await api('/api/settings',{theme:x.name});await loadSettings();renderThemes(await api('/api/themes'))};
+    del.onclick=async()=>{if(!confirm(`Delete theme "${x.name}"?`))return;try{renderThemes(await api('/api/themes/delete',{name:x.name}));await loadSettings()}catch(e){msg('#thMsg','Error: '+e.message,'err')}};
+    l.appendChild(row)}
+  $('#thFs').textContent=t.fs.used===undefined?'Storage: still counting…':`Storage: ${((t.fs.total-t.fs.used)/1024).toFixed(0)} KB free of ${(t.fs.total/1048576).toFixed(1)} MB (a theme needs roughly 50–150 KB; 300 KB stay reserved).`;
+}
+$('#thGlowVal').textContent=$('#thGlow').value;$('#thSizeVal').textContent=$('#thSize').value+' px';thSetMode('gen');
+const _origLoadSettings=loadSettings;loadSettings=async()=>{await _origLoadSettings();try{renderThemes(await api('/api/themes'))}catch(e){}};
 init();
 </script></body></html>)HTML";

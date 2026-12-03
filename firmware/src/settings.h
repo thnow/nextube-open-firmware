@@ -63,6 +63,7 @@ struct Settings {
 
  private:
   mutable std::vector<String> themeCache_;
+  mutable std::vector<String> customCache_;
   mutable bool themesScanned_ = false;
   uint32_t saveDueMs_ = 0;
 
@@ -79,6 +80,14 @@ struct Settings {
   String digitPath(uint8_t digit) const;
   bool themeExists(const String& name) const;
   const std::vector<String>& themes() const;  // scanned once, then cached
+  // Themes created through the web UI (marker file), the only deletable ones.
+  bool isCustomTheme(const String& name) const;
+  void rescanThemes() const;  // full rescan (~2 s)
+  // Update the cached list without a rescan.
+  void addTheme(const String& name, bool custom) const;
+  void removeTheme(const String& name) const;
+  static constexpr const char* kThemesDir = "/images/themes";
+  static constexpr const char* kCustomMarker = ".oss-theme";
   bool hasAdminPassword() const { return adminHash.length() > 0; }
 };
 

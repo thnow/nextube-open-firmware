@@ -9,7 +9,6 @@ Settings settings;
 
 static constexpr const char* kOwnDir = "/oss";
 static constexpr const char* kOwnFile = "/oss/settings.json";
-static constexpr const char* kThemesDir = "/images/themes";
 
 static int parseHhMm(const char* s) {
   int h, m;
@@ -199,6 +198,30 @@ void Settings::loop() {
   }
 }
 
+bool Settings::isCustomTheme(const String& name) const {
+  themes();
+  return std::find(customCache_.begin(), customCache_.end(), name) != customCache_.end();
+}
+
+void Settings::addTheme(const String& name, bool custom) const {
+  themes();
+  if (std::find(themeCache_.begin(), themeCache_.end(), name) == themeCache_.end()) {
+    themeCache_.push_back(name);
+    std::sort(themeCache_.begin(), themeCache_.end(), [](const String& a, const String& b) { return a < b; });
+  }
+  if (custom && !isCustomTheme(name)) customCache_.push_back(name);
+}
+
+void Settings::removeTheme(const String& name) const {
+  themeCache_.erase(std::remove(themeCache_.begin(), themeCache_.end(), name), themeCache_.end());
+  customCache_.erase(std::remove(customCache_.begin(), customCache_.end(), name), customCache_.end());
+}
+
+void Settings::rescanThemes() const {
+  themesScanned_ = false;
+  themes();
+}
+
 bool Settings::validLedMode(const String& m) {
   return m == "off" || m == "static" || m == "breath" || m == "rainbow";
 }
@@ -214,15 +237,20 @@ bool Settings::themeExists(const String& name) const {
 }
 
 const std::vector<String>& Settings::themes() const {
-  // Listing the theme folders on LittleFS takes ~2 s; they never change at runtime.
+  // Listing the theme folders on LittleFS takes ~2 s, so the result is cached
+  // until rescanThemes().
   if (themesScanned_) return themeCache_;
   std::vector<String>& out = themeCache_;
+  out.clear();
+  customCache_.clear();
   File dir = LittleFS.open(kThemesDir);
   if (!dir || !dir.isDirectory()) return out;
   for (File e = dir.openNextFile(); e; e = dir.openNextFile()) {
     if (!e.isDirectory()) continue;
     const String name = e.name();  // basename in Arduino-ESP32 2.x
-    if (themeExists(name)) out.push_back(name);
+    if (!themeExists(name)) continue;
+    out.push_back(name);
+    if (LittleFS.exists(String(kThemesDir) + "/" + name + "/" + kCustomMarker)) customCache_.push_back(name);
   }
   std::sort(out.begin(), out.end(), [](const String& a, const String& b) { return a < b; });
   themesScanned_ = true;  // set last: themeExists() above must still check the FS

@@ -19,6 +19,9 @@ namespace mqtt {
 void begin();
 void loop();  // connects with backoff, handles messages, publishes state
 
+// Re-send the discovery configs (e.g. the theme list changed).
+void requestDiscovery();
+
 bool connected();
 const String& lastError();
 const String& baseTopic();

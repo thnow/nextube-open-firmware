@@ -1,6 +1,7 @@
 #include "web.h"
 
 #include <ArduinoJson.h>
+#include <LittleFS.h>
 #include <Update.h>
 #include <WebServer.h>
 #include <WiFi.h>
@@ -18,6 +19,7 @@
 #include "board.h"
 #include "climate.h"
 #include "settings.h"
+#include "themes.h"
 #include "timekeeping.h"
 #include "touch.h"
 #include "version.h"
@@ -510,6 +512,133 @@ void handleDebugTouchViz() {
   sendJson(200, out);
 }
 
+// ---------------------------------------------------------------- themes --
+
+void handleThemes() {
+  if (!requireAuth()) return;
+  JsonDocument doc;
+  doc["current"] = settings.theme;
+  for (const String& t : settings.themes()) {
+    JsonObject o = doc["themes"].add<JsonObject>();
+    o["name"] = t;
+    o["custom"] = settings.isCustomTheme(t);
+  }
+  doc["fs"]["total"] = themes::fsTotal();
+  if (themes::fsUsed() >= 0) doc["fs"]["used"] = themes::fsUsed();
+  sendJson(200, doc);
+}
+
+void handleThemeCreate() {
+  if (!requireAuth()) return;
+  JsonDocument in;
+  if (!parseBody(in)) return;
+  const String name = in["name"] | "";
+  // Keep ~300 KB free so settings can always be written.
+  if (themes::fsUsed() >= 0 && (int64_t)themes::fsTotal() - themes::fsUsed() < 300 * 1024)
+    return sendError(507, "filesystem_full");
+  String err;
+  if (!themes::create(name, err)) return sendError(400, err.c_str());
+  JsonDocument out;
+  out["ok"] = true;
+  sendJson(200, out);
+}
+
+String themeUploadError;
+String themeUploadTmp;
+File themeUploadFile;
+
+void handleThemeUploadData() {
+  HTTPUpload& up = server.upload();
+  if (up.status == UPLOAD_FILE_START) {
+    themeUploadError = "";
+    const String name = server.arg("name");
+    const int digit = server.arg("digit").toInt();
+    if (!isAuthorized(false)) {
+      themeUploadError = "unauthorized";
+    } else if (!themes::writable(name) || server.arg("digit").length() != 1 || digit < 0 || digit > 9) {
+      themeUploadError = "bad_target";
+    } else {
+      themeUploadTmp = themes::digitPath(name, digit);
+      themeUploadTmp.replace(".jpg", ".tmp");
+      themeUploadFile = LittleFS.open(themeUploadTmp, "w");
+      if (!themeUploadFile) themeUploadError = "fs_error";
+    }
+  } else if (up.status == UPLOAD_FILE_WRITE) {
+    if (themeUploadError.length()) return;
+    if (up.totalSize > themes::kMaxJpegBytes) {
+      themeUploadError = "too_large";
+    } else if (themeUploadFile.write(up.buf, up.currentSize) != up.currentSize) {
+      themeUploadError = "fs_full";
+    }
+  } else if (up.status == UPLOAD_FILE_END || up.status == UPLOAD_FILE_ABORTED) {
+    if (themeUploadFile) themeUploadFile.close();
+    if (up.status == UPLOAD_FILE_ABORTED && themeUploadError.isEmpty()) themeUploadError = "aborted";
+    if (themeUploadError.isEmpty()) {
+      String err;
+      if (!themes::checkJpeg(themeUploadTmp, err)) {
+        themeUploadError = err;
+      } else {
+        String target = themeUploadTmp;
+        target.replace(".tmp", ".jpg");
+        File old = LittleFS.open(target, "r");  // replacing a digit frees the old file
+        if (old) {
+          themes::adjustUsed(-themes::blocks(old.size()));
+          old.close();
+          LittleFS.remove(target);
+        }
+        themes::adjustUsed(themes::blocks(up.totalSize));
+        if (!LittleFS.rename(themeUploadTmp, target)) themeUploadError = "fs_error";
+      }
+    }
+    if (themeUploadError.length() && themeUploadTmp.length()) LittleFS.remove(themeUploadTmp);
+    themeUploadTmp = "";
+  }
+}
+
+void handleThemeUploadDone() {
+  if (themeUploadError == "unauthorized") {
+    requireAuth();
+    return;
+  }
+  if (themeUploadError.length()) return sendError(400, themeUploadError.c_str());
+  JsonDocument out;
+  out["ok"] = true;
+  sendJson(200, out);
+}
+
+void handleThemeFinish() {
+  if (!requireAuth()) return;
+  JsonDocument in;
+  if (!parseBody(in)) return;
+  const String name = in["name"] | "";
+  String err;
+  if (!themes::finish(name, err)) return sendError(400, err.c_str());
+  if (in["use"] | false) {
+    settings.theme = name;
+    settings.changed();
+    settings.save();
+  }
+  mqtt::requestDiscovery();  // new entry in the Home Assistant theme list
+  handleThemes();
+}
+
+void handleThemeDelete() {
+  if (!requireAuth()) return;
+  JsonDocument in;
+  if (!parseBody(in)) return;
+  const String name = in["name"] | "";
+  String err;
+  if (!themes::remove(name, err)) return sendError(400, err.c_str());
+  if (settings.theme == name) {
+    const auto& all = settings.themes();
+    settings.theme = std::find(all.begin(), all.end(), String("NixieOY")) != all.end() ? "NixieOY" : all.front();
+    settings.changed();
+    settings.save();
+  }
+  mqtt::requestDiscovery();
+  handleThemes();
+}
+
 void handleReboot() {
   if (!requireAuth()) return;
   JsonDocument out;
@@ -614,6 +743,11 @@ void begin() {
   server.on("/api/password", HTTP_POST, handlePassword);
   server.on("/api/reboot", HTTP_POST, handleReboot);
   server.on("/api/setup/finish", HTTP_POST, handleFinishSetup);
+  server.on("/api/themes", HTTP_GET, handleThemes);
+  server.on("/api/themes/create", HTTP_POST, handleThemeCreate);
+  server.on("/api/themes/upload", HTTP_POST, handleThemeUploadDone, handleThemeUploadData);
+  server.on("/api/themes/finish", HTTP_POST, handleThemeFinish);
+  server.on("/api/themes/delete", HTTP_POST, handleThemeDelete);
   server.on("/api/debug/touch", HTTP_GET, handleDebugTouch);
   server.on("/api/debug/leds", HTTP_POST, handleDebugLeds);
   server.on("/api/debug/touchviz", HTTP_POST, handleDebugTouchViz);

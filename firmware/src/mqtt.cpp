@@ -28,6 +28,7 @@ uint32_t lastPublish = 0;
 uint32_t publishedRevision = UINT32_MAX;
 bool publishedOff = false, publishedNight = false;
 bool forceState = false;
+bool discoveryPending = false;
 String lastOnMode = "static";
 
 String currentKey() {
@@ -317,6 +318,10 @@ void loop() {
     return;
   }
   client.loop();
+  if (discoveryPending) {
+    discoveryPending = false;
+    publishDiscovery();
+  }
 
   const uint32_t now = millis();
   const bool dirty = forceState || settings.revision != publishedRevision ||
@@ -327,6 +332,7 @@ void loop() {
   }
 }
 
+void requestDiscovery() { discoveryPending = true; }
 bool connected() { return client.connected(); }
 const String& lastError() { return error; }
 const String& baseTopic() { return base; }
