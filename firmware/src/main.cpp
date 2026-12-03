@@ -10,6 +10,7 @@
 #include "climate.h"
 #include "displays.h"
 #include "leds.h"
+#include "mqtt.h"
 #include "net.h"
 #include "ota.h"
 #include "power.h"
@@ -138,6 +139,7 @@ void setup() {
   net::begin(kHostname);
   ota::begin(kHostname);
   web::begin();
+  mqtt::begin();
   if (!timekeeping::valid() && !net::showSetupScreen()) showStatus(" WIFI ");
 }
 
@@ -231,6 +233,7 @@ void loop() {
   net::loop();
   ota::loop();
   web::loop();
+  mqtt::loop();
   applySettings();
   settings.loop();
   climate::loop();

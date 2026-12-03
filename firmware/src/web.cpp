@@ -11,6 +11,7 @@
 #include <mbedtls/sha256.h>
 
 #include "leds.h"
+#include "mqtt.h"
 #include "net.h"
 #include "ota.h"
 #include "power.h"
@@ -203,6 +204,10 @@ void handleStatus() {
     doc["climate"]["raw_humidity"] = serialized(String(climate::rawHumidity(), 1));
   }
   doc["night_active"] = power::nightActive();
+  doc["mqtt"]["enabled"] = settings.mqttEnabled;
+  doc["mqtt"]["connected"] = mqtt::connected();
+  doc["mqtt"]["error"] = mqtt::lastError();
+  doc["mqtt"]["topic"] = mqtt::baseTopic();
   doc["displays_off"] = power::displaysOff();
   doc["ap"]["active"] = net::apActive();
   doc["ap"]["ssid"] = net::apSsid();
@@ -236,6 +241,14 @@ void fillSettings(JsonDocument& doc) {
   cl["every"] = settings.climateEvery;
   cl["duration"] = settings.climateDuration;
   cl["present"] = climate::present();
+  JsonObject mq = doc["mqtt"].to<JsonObject>();
+  mq["enabled"] = settings.mqttEnabled;
+  mq["host"] = settings.mqttHost;
+  mq["port"] = settings.mqttPort;
+  mq["user"] = settings.mqttUser;
+  mq["password_set"] = settings.mqttPass.length() > 0;  // never sent back
+  mq["base"] = settings.mqttBase;
+  mq["discovery"] = settings.mqttDiscovery;
   JsonObject n = doc["night"].to<JsonObject>();
   char hhmm[6];
   n["enabled"] = settings.nightEnabled;
@@ -333,6 +346,31 @@ void handlePostSettings() {
     if (c["every"].is<int>()) next.climateEvery = constrain(c["every"].as<int>(), 10, 3600);
     if (c["duration"].is<int>()) next.climateDuration = constrain(c["duration"].as<int>(), 2, 60);
     if (next.climateDuration >= next.climateEvery) return sendError(400, "duration_too_long");
+  }
+  if (in["mqtt"].is<JsonObject>()) {
+    JsonObject m = in["mqtt"];
+    if (m["enabled"].is<bool>()) next.mqttEnabled = m["enabled"];
+    if (m["host"].is<const char*>()) {
+      const char* h = m["host"];
+      if (strlen(h) > 63 || strchr(h, ' ')) return sendError(400, "bad_host");
+      next.mqttHost = h;
+    }
+    if (!m["port"].isNull()) {
+      const int p = m["port"] | 0;
+      if (p < 1 || p > 65535) return sendError(400, "bad_port");
+      next.mqttPort = p;
+    }
+    if (m["user"].is<const char*>()) next.mqttUser = m["user"].as<const char*>();
+    if (m["password"].is<const char*>()) next.mqttPass = m["password"].as<const char*>();
+    if (m["base"].is<const char*>()) {
+      const String b = m["base"].as<const char*>();
+      if (b.isEmpty() || b.length() > 32 || b.indexOf('#') >= 0 || b.indexOf('+') >= 0 || b.startsWith("/") ||
+          b.endsWith("/"))
+        return sendError(400, "bad_topic");
+      next.mqttBase = b;
+    }
+    if (m["discovery"].is<bool>()) next.mqttDiscovery = m["discovery"];
+    if (next.mqttEnabled && next.mqttHost.isEmpty()) return sendError(400, "bad_host");
   }
   if (in["night"].is<JsonObject>()) {
     JsonObject n = in["night"];

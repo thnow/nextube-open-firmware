@@ -107,6 +107,16 @@ void Settings::load() {
       climateEvery = constrain(own["climate"]["every"] | 60, 10, 3600);
       climateDuration = constrain(own["climate"]["duration"] | 6, 2, 60);
     }
+    if (own["mqtt"].is<JsonObject>()) {
+      JsonObject m = own["mqtt"];
+      mqttEnabled = m["enabled"] | false;
+      mqttHost = m["host"] | "";
+      mqttPort = m["port"] | 1883;
+      mqttUser = m["user"] | "";
+      mqttPass = m["password"] | "";
+      mqttBase = m["base"] | "nextube";
+      mqttDiscovery = m["discovery"] | true;
+    }
     adminSalt = own["admin"]["salt"] | "";
     adminHash = own["admin"]["hash"] | "";
   }
@@ -150,6 +160,13 @@ bool Settings::save() {
   doc["climate"]["show"] = climateShow;
   doc["climate"]["every"] = climateEvery;
   doc["climate"]["duration"] = climateDuration;
+  doc["mqtt"]["enabled"] = mqttEnabled;
+  doc["mqtt"]["host"] = mqttHost;
+  doc["mqtt"]["port"] = mqttPort;
+  doc["mqtt"]["user"] = mqttUser;
+  doc["mqtt"]["password"] = mqttPass;
+  doc["mqtt"]["base"] = mqttBase;
+  doc["mqtt"]["discovery"] = mqttDiscovery;
   if (hasAdminPassword()) {
     doc["admin"]["salt"] = adminSalt;
     doc["admin"]["hash"] = adminHash;

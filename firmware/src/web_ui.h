@@ -70,6 +70,19 @@ clock has been running for half an hour, and enter the differences.</small>
 <button id="nightSave">Save</button><div class="msg" id="nightMsg"></div>
 <small>Touching any pad wakes the clock for 30 seconds.</small></section>
 
+<section><h2>MQTT / Home Assistant</h2>
+<small>Home Assistant finds the Nextube automatically (MQTT discovery) once it is connected to the same broker,
+e.g. the Mosquitto add-on.</small>
+<label><input type="checkbox" id="mqOn"> Enabled</label>
+<div class="row"><div style="flex:3"><label>Broker</label><input type="text" id="mqHost" placeholder="homeassistant.local"></div>
+<div><label>Port</label><input type="text" id="mqPort" inputmode="numeric"></div></div>
+<div class="row"><div><label>User</label><input type="text" id="mqUser" autocomplete="off"></div>
+<div><label>Password</label><input type="password" id="mqPass" autocomplete="new-password"></div></div>
+<label>Base topic</label><input type="text" id="mqBase">
+<label><input type="checkbox" id="mqDisc"> Home Assistant discovery</label>
+<button id="mqSave">Save</button><div class="msg" id="mqMsg"></div>
+<div class="kv" style="margin-top:8px"><div>Connection</div><div id="mqState">-</div></div></section>
+
 <section><h2>Touch pads</h2><div class="kv">
 <div>Left</div><div>tap: previous theme · hold: darker</div>
 <div>Middle</div><div>tap: LEDs on/off · hold 1 s: displays off/on · hold 8 s: setup Wi-Fi</div>
@@ -148,6 +161,7 @@ function renderStatus(){
    ['Uptime',Math.floor(s.uptime_s/3600)+' h '+Math.floor(s.uptime_s/60)%60+' min']];
   if(s.ap&&s.ap.active)rows.push(['Setup Wi-Fi',s.ap.ssid]);
   if(s.climate){$('#clNow').textContent=fmtT(+s.climate.temperature)+' · '+s.climate.humidity+' %';$('#clRaw').textContent=s.climate.raw_temperature+' °C · '+s.climate.raw_humidity+' %';rows.splice(1,0,['Climate',fmtT(+s.climate.temperature)+' · '+s.climate.humidity+' %'])}
+  if(s.mqtt){$('#mqState').textContent=!s.mqtt.enabled?'disabled':s.mqtt.connected?'connected · '+s.mqtt.topic:(s.mqtt.error||'connecting…')}
   if(s.displays_off)rows.push(['Displays','off (touch a pad)']);else if(s.night_active)rows.push(['Night mode','active']);
   $('#status').innerHTML=rows.map(r=>`<div>${r[0]}</div><div>${String(r[1]).replace(/</g,'&lt;')}</div>`).join('');
 }
@@ -164,6 +178,8 @@ async function loadSettings(){
   show($('#ledColorBox'),L.mode==='static'||L.mode==='breath');
   const C=S.climate;show($('#climateCard'),C.present);$('#clOffset').value=C.temp_offset;$('#clHumOffset').value=C.hum_offset;$('#clF').checked=C.fahrenheit;
   $('#clShow').checked=C.show;$('#clEvery').value=C.every;$('#clDur').value=C.duration;
+  const M=S.mqtt;$('#mqOn').checked=M.enabled;$('#mqHost').value=M.host;$('#mqPort').value=M.port;$('#mqUser').value=M.user;
+  $('#mqPass').value='';$('#mqPass').placeholder=M.password_set?'(unchanged)':'';$('#mqBase').value=M.base;$('#mqDisc').checked=M.discovery;
   const N=S.night;$('#nightOn').checked=N.enabled;$('#nightStart').value=N.start;$('#nightEnd').value=N.end;
   $('#nightBr').value=N.brightness;$('#nightBrVal').textContent=N.brightness+' %';$('#nightLeds').checked=N.leds_off;
 }
@@ -199,6 +215,11 @@ $('#ledSame').onclick=e=>{e.preventDefault();const all=[...document.querySelecto
 let lbT;$('#ledBr').oninput=e=>{$('#ledBrVal').textContent=e.target.value+' %';clearTimeout(lbT);lbT=setTimeout(()=>setLeds({brightness:+e.target.value},false),120)};
 $('#ledBr').onchange=e=>{clearTimeout(lbT);setLeds({brightness:+e.target.value},true)};
 $('#clSave').onclick=async()=>{try{const r=await api('/api/settings',{climate:{temp_offset:parseFloat($('#clOffset').value.replace(',','.'))||0,hum_offset:parseFloat($('#clHumOffset').value.replace(',','.'))||0,fahrenheit:$('#clF').checked,show:$('#clShow').checked,every:+$('#clEvery').value,duration:+$('#clDur').value}});S.climate=r.climate;msg('#clMsg','Saved.','ok');loadStatus()}catch(e){msg('#clMsg','Error: '+e.message,'err')}};
+$('#mqSave').onclick=async()=>{const m={enabled:$('#mqOn').checked,host:$('#mqHost').value.trim(),port:+$('#mqPort').value||1883,
+  user:$('#mqUser').value.trim(),base:$('#mqBase').value.trim(),discovery:$('#mqDisc').checked};
+  if($('#mqPass').value)m.password=$('#mqPass').value;
+  try{const r=await api('/api/settings',{mqtt:m});S.mqtt=r.mqtt;$('#mqPass').value='';$('#mqPass').placeholder=r.mqtt.password_set?'(unchanged)':'';
+    msg('#mqMsg','Saved. Connecting…','ok');setTimeout(loadStatus,3000)}catch(e){msg('#mqMsg','Error: '+e.message,'err')}};
 $('#nightBr').oninput=e=>$('#nightBrVal').textContent=e.target.value+' %';
 $('#nightSave').onclick=async()=>{try{const r=await api('/api/settings',{night:{enabled:$('#nightOn').checked,start:$('#nightStart').value,end:$('#nightEnd').value,brightness:+$('#nightBr').value,leds_off:$('#nightLeds').checked}});S.night=r.night;msg('#nightMsg','Saved.','ok');loadStatus()}catch(e){msg('#nightMsg','Error: '+e.message,'err')}};
 $('#tzSel').onchange=e=>show($('#tzCustomBox'),e.target.value==='__custom');

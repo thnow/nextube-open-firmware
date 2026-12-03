@@ -44,6 +44,16 @@ struct Settings {
   uint16_t climateEvery = 60;
   uint8_t climateDuration = 6;
 
+  // MQTT (Home Assistant discovery). Password stored in plain text, like the
+  // Wi-Fi password; never returned by the API.
+  bool mqttEnabled = false;
+  String mqttHost;
+  uint16_t mqttPort = 1883;
+  String mqttUser;
+  String mqttPass;
+  String mqttBase = "nextube";  // topics: <base>/<device id>/...
+  bool mqttDiscovery = true;    // publish homeassistant/... config topics
+
   // Web UI admin password: PBKDF2-HMAC-SHA256, hex. Empty = not set yet.
   String adminSalt;
   String adminHash;

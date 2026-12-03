@@ -30,6 +30,7 @@ at any time.
 - [First setup and web UI](#first-setup-and-web-ui)
 - [Touch pads, LEDs and night mode](#touch-pads-leds-and-night-mode)
 - [Temperature and humidity](#temperature-and-humidity)
+- [MQTT and Home Assistant](#mqtt-and-home-assistant)
 - [Updates over Wi-Fi (OTA)](#updates-over-wi-fi-ota)
 - [Configuration](#configuration)
 - [Switching between stock and open firmware](#switching-between-stock-and-open-firmware)
@@ -289,6 +290,7 @@ The stock firmware, NVS and the filesystem are untouched.
   effects, night mode
 - Temperature and humidity (SHT30) with calibration, shown on the displays at
   an adjustable interval
+- MQTT with Home Assistant discovery
 - OTA updates (browser upload or `pio`) with automatic rollback
 - mDNS: `http://nextube.local/`
 
@@ -334,6 +336,7 @@ Open `http://nextube.local/` (or the IP address). User name `admin`.
 - LEDs: effect, colour per LED, brightness
 - Night mode: time window, display brightness at night, LEDs off
 - Temperature & humidity: current values, calibration, °C/°F, display interval
+- MQTT / Home Assistant: broker, login, base topic, discovery, connection state
 - Time: time zone (preselected from your browser) or any POSIX TZ string, NTP servers
 - Wi-Fi: scan and connect
 - Firmware update: upload a `firmware.bin`; it runs on trial with rollback
@@ -360,8 +363,8 @@ Basic auth as above.
 
 | Method | Path | |
 |---|---|---|
-| GET | `/api/status` | time, Wi-Fi, AP, version, slot, uptime, `climate` (corrected and raw temperature/humidity) |
-| GET | `/api/settings` | theme (+ list of themes), `hour24`, `brightness`, `tz`, `tz_name`, `ntp`, `leds` (`mode`, `brightness`, `colors` as `#rrggbb`), `night` (`enabled`, `start`, `end` as `HH:MM`, `brightness`, `leds_off`), `climate` (`temp_offset`, `hum_offset`, `fahrenheit`, `show`, `every`, `duration`) |
+| GET | `/api/status` | time, Wi-Fi, AP, version, slot, uptime, `climate` (corrected and raw temperature/humidity), `mqtt` (`connected`, `error`, `topic`) |
+| GET | `/api/settings` | theme (+ list of themes), `hour24`, `brightness`, `tz`, `tz_name`, `ntp`, `leds` (`mode`, `brightness`, `colors` as `#rrggbb`), `night` (`enabled`, `start`, `end` as `HH:MM`, `brightness`, `leds_off`), `climate` (`temp_offset`, `hum_offset`, `fahrenheit`, `show`, `every`, `duration`), `mqtt` (`enabled`, `host`, `port`, `user`, `password` (write only; GET returns `password_set`), `base`, `discovery`) |
 | POST | `/api/settings` | any subset of the above; `"save": false` applies without saving (brightness preview). All or nothing: if any field is invalid, nothing changes. |
 | GET | `/api/wifi/scan` | `{"scanning":true}` while a scan runs, then `{"networks":[…]}` |
 | POST | `/api/wifi` | `{"ssid","password"}`: save and connect |
@@ -458,6 +461,51 @@ shifted so it doesn't hide the minute change). Uses the theme's big digits and
 its `MutiInfo` symbols: `[T][T][°C] [H][H][%]`. The % symbol is only 13×36
 pixels, so it is enlarged three times. Themes without `MutiInfo` (Custom*)
 fall back to plain text.
+
+---
+
+## MQTT and Home Assistant
+
+Enter the broker in the web UI (for Home Assistant usually the Mosquitto
+add-on: host `homeassistant.local`, port 1883, a Home Assistant user). With
+discovery on, a device **Nextube** with these entities appears:
+
+| Entity | Type | |
+|---|---|---|
+| Temperature, Humidity | sensor | calibrated values |
+| LEDs | light (JSON schema) | on/off, RGB colour (applied to all six LEDs), brightness, effect `static`/`breath`/`rainbow` |
+| Display brightness | number | 1-100 |
+| Theme | select | all themes on the device |
+| Displays | switch | panels on/off |
+| Night mode | switch | night mode enabled |
+| Wi-Fi signal | sensor (diagnostic) | dBm |
+| Restart | button | |
+
+Topics (`<base>` = `nextube/nextube_xxxxxx`, last three MAC bytes):
+
+| Topic | |
+|---|---|
+| `<base>/status` | `online`/`offline`, retained, last will |
+| `<base>/state` | JSON, on every change and every 60 s |
+| `<base>/leds/state` | JSON light state |
+| `<base>/{leds,brightness,theme,displays,night,restart}/set` | commands |
+| `homeassistant/<component>/<id>/<object>/config` | discovery, retained; re-sent when Home Assistant publishes `homeassistant/status = online` |
+
+```sh
+mosquitto_pub -h homeassistant.local -u USER -P PASS -t nextube/nextube_xxxxxx/theme/set -m FlipClock
+```
+
+If the broker is unreachable the clock keeps running. Reconnects back off from
+5 s to 2 min. A connection attempt blocks the main loop for at most about 2 s
+(TCP connect) plus 3 s (MQTT handshake). If the broker host doesn't answer at
+all, the seconds can stutter once per attempt. The MQTT password is stored in
+plain text in `/oss/settings.json` (like the Wi-Fi password) and is never
+returned by the API. No TLS (local broker assumed).
+
+Tested against Mosquitto 2.0 with an MQTT client playing Home Assistant:
+discovery, every command, a wrong password ("login rejected"), broker outage
+and automatic reconnect. Not yet tested with a real Home Assistant
+installation.
 
 ---
 
@@ -580,7 +628,7 @@ Notes:
 - [x] Touch pads, WS2812 LED effects, night mode
 - [x] SHT30 temperature/humidity with calibration and display
 - [ ] Weather
-- [ ] MQTT / Home Assistant integration
+- [x] MQTT with Home Assistant discovery
 - [ ] Optional HTTPS
 
 ---
