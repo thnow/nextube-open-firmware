@@ -149,7 +149,7 @@ const $=s=>document.querySelector(s);
 const show=(el,on)=>el.classList.toggle('hidden',!on);
 const msg=(id,t,cls)=>{const e=$(id);e.textContent=t||'';e.className='msg '+(cls||'')};
 async function api(path,body){
-  const o=body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)};
+  const o=body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-Nextube':'1'},body:JSON.stringify(body)};
   const r=await fetch(path,o);let j={};try{j=await r.json()}catch(e){}
   if(!r.ok){const e=new Error(j.error||('HTTP '+r.status));e.status=r.status;throw e}
   return j;
@@ -284,7 +284,7 @@ $('#finish').onclick=async()=>{try{await api('/api/setup/finish',{})}catch(e){}
 $('#fwUp').onclick=()=>{
   const f=$('#fw').files[0];if(!f)return msg('#fwMsg','Choose a firmware.bin first.','err');
   const fd=new FormData();fd.append('firmware',f,f.name);
-  const x=new XMLHttpRequest();x.open('POST','/api/update');const p=$('#fwProg');show(p,true);p.value=0;$('#fwUp').disabled=true;
+  const x=new XMLHttpRequest();x.open('POST','/api/update');x.setRequestHeader('X-Nextube','1');const p=$('#fwProg');show(p,true);p.value=0;$('#fwUp').disabled=true;
   x.upload.onprogress=e=>{if(e.lengthComputable)p.value=e.loaded*100/e.total};
   x.onload=()=>{$('#fwUp').disabled=false;
     if(x.status===200){msg('#fwMsg','Uploaded. Restarting into the new version…','ok');waitForReboot('#fwMsg')}
@@ -342,7 +342,7 @@ $('#thCreate').onclick=async()=>{
     await api('/api/themes/create',{name});p.value=1;
     for(const d of [1,2,3,4,5,6,7,8,9,0]){  // 0 last: a theme only counts as complete once 0.jpg exists
       const fd=new FormData();fd.append('file',await toJpeg(thCanvas[d]),d+'.jpg');
-      const r=await fetch(`/api/themes/upload?name=${encodeURIComponent(name)}&digit=${d}`,{method:'POST',body:fd});
+      const r=await fetch(`/api/themes/upload?name=${encodeURIComponent(name)}&digit=${d}`,{method:'POST',headers:{'X-Nextube':'1'},body:fd});
       if(!r.ok){let j={};try{j=await r.json()}catch(e){}throw new Error(`digit ${d}: ${j.error||r.status}`)}
       p.value++;
     }

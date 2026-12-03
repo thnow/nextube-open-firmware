@@ -122,7 +122,17 @@ bool basicAuthOk() {
   return true;
 }
 
+// Cross-site request forgery guard. A browser attaches cached Basic auth
+// credentials to requests that other web pages send to the clock, and forms or
+// "simple" fetches need no CORS preflight. Requiring a custom header on every
+// POST forces a preflight, which this server never answers, so only the web
+// UI itself (and tools like curl) can change anything.
+constexpr const char* kCsrfHeader = "X-Nextube";
+
+bool csrfOk() { return server.method() != HTTP_POST || server.header(kCsrfHeader) == "1"; }
+
 bool isAuthorized(bool allowWithoutPassword) {
+  if (!csrfOk()) return false;
   WiFiClient c = server.client();
   if (net::isSetupClient(c)) return true;
   if (!settings.hasAdminPassword()) return allowWithoutPassword;
@@ -145,7 +155,9 @@ void sendError(int code, const char* error) {
 // Sends 401/403 if needed. Returns true if the request may proceed.
 bool requireAuth(bool allowWithoutPassword = false) {
   if (isAuthorized(allowWithoutPassword)) return true;
-  if (!settings.hasAdminPassword()) {
+  if (!csrfOk()) {
+    sendError(403, "missing_x_nextube_header");
+  } else if (!settings.hasAdminPassword()) {
     sendError(403, "no_password");
   } else {
     server.requestAuthentication(BASIC_AUTH, kRealm);
@@ -166,6 +178,9 @@ bool parseBody(JsonDocument& doc) {
 void handleRoot() {
   if (!requireAuth(true)) return;
   server.sendHeader("Cache-Control", "no-store");
+  // No framing by other pages (clickjacking).
+  server.sendHeader("X-Frame-Options", "DENY");
+  server.sendHeader("Content-Security-Policy", "frame-ancestors 'none'");
   server.send_P(200, "text/html; charset=utf-8", kIndexHtml);
 }
 
@@ -304,8 +319,10 @@ void handlePostSettings() {
   if (in["brightness"].is<int>()) next.brightness = constrain(in["brightness"].as<int>(), 0, 100);
   if (!in["tz"].isNull()) {
     if (!validHostOrTz(in["tz"])) return sendError(400, "bad_tz");
+    const char* name = in["tz_name"] | "";
+    if (strlen(name) >= 64) return sendError(400, "bad_tz");
     next.tz = in["tz"].as<const char*>();
-    next.tzName = in["tz_name"] | "";
+    next.tzName = name;
   }
   if (in["ntp"].is<JsonArray>()) {
     const char* a = in["ntp"][0];
@@ -362,8 +379,14 @@ void handlePostSettings() {
       if (p < 1 || p > 65535) return sendError(400, "bad_port");
       next.mqttPort = p;
     }
-    if (m["user"].is<const char*>()) next.mqttUser = m["user"].as<const char*>();
-    if (m["password"].is<const char*>()) next.mqttPass = m["password"].as<const char*>();
+    if (m["user"].is<const char*>()) {
+      if (strlen(m["user"]) > 64) return sendError(400, "bad_user");
+      next.mqttUser = m["user"].as<const char*>();
+    }
+    if (m["password"].is<const char*>()) {
+      if (strlen(m["password"]) > 128) return sendError(400, "bad_password");
+      next.mqttPass = m["password"].as<const char*>();
+    }
     if (m["base"].is<const char*>()) {
       const String b = m["base"].as<const char*>();
       if (b.isEmpty() || b.length() > 32 || b.indexOf('#') >= 0 || b.indexOf('+') >= 0 || b.startsWith("/") ||
@@ -496,7 +519,7 @@ void handleDebugLeds() {
   JsonArray arr = in["colors"];
   for (uint8_t i = 0; i < board::kNumLeds && i < arr.size(); i++)
     for (uint8_t k = 0; k < 3; k++) c[i][k] = arr[i][k] | 0;
-  leds::showOverride(c, (in["seconds"] | 30) * 1000);
+  leds::showOverride(c, constrain(in["seconds"] | 30, 1, 600) * 1000);
   JsonDocument out;
   out["ok"] = true;
   sendJson(200, out);
@@ -506,7 +529,7 @@ void handleDebugTouchViz() {
   if (!requireAuth()) return;
   JsonDocument in;
   if (!parseBody(in)) return;
-  leds::touchViz((in["seconds"] | 300) * 1000);
+  leds::touchViz(constrain(in["seconds"] | 300, 1, 3600) * 1000);
   JsonDocument out;
   out["ok"] = true;
   sendJson(200, out);
@@ -528,14 +551,19 @@ void handleThemes() {
   sendJson(200, doc);
 }
 
+// Keep this much free so settings can always be written.
+constexpr int64_t kFsReserve = 300 * 1024;
+
+bool fsNearlyFull(int64_t needed) {
+  return themes::fsUsed() >= 0 && (int64_t)themes::fsTotal() - themes::fsUsed() < kFsReserve + needed;
+}
+
 void handleThemeCreate() {
   if (!requireAuth()) return;
   JsonDocument in;
   if (!parseBody(in)) return;
   const String name = in["name"] | "";
-  // Keep ~300 KB free so settings can always be written.
-  if (themes::fsUsed() >= 0 && (int64_t)themes::fsTotal() - themes::fsUsed() < 300 * 1024)
-    return sendError(507, "filesystem_full");
+  if (fsNearlyFull(0)) return sendError(507, "filesystem_full");
   String err;
   if (!themes::create(name, err)) return sendError(400, err.c_str());
   JsonDocument out;
@@ -557,6 +585,8 @@ void handleThemeUploadData() {
       themeUploadError = "unauthorized";
     } else if (!themes::writable(name) || server.arg("digit").length() != 1 || digit < 0 || digit > 9) {
       themeUploadError = "bad_target";
+    } else if (fsNearlyFull(themes::kMaxJpegBytes)) {
+      themeUploadError = "filesystem_full";
     } else {
       themeUploadTmp = themes::digitPath(name, digit);
       themeUploadTmp.replace(".jpg", ".tmp");
@@ -631,7 +661,10 @@ void handleThemeDelete() {
   if (!themes::remove(name, err)) return sendError(400, err.c_str());
   if (settings.theme == name) {
     const auto& all = settings.themes();
-    settings.theme = std::find(all.begin(), all.end(), String("NixieOY")) != all.end() ? "NixieOY" : all.front();
+    if (std::find(all.begin(), all.end(), String("NixieOY")) != all.end())
+      settings.theme = "NixieOY";
+    else if (!all.empty())
+      settings.theme = all.front();
     settings.changed();
     settings.save();
   }
@@ -753,6 +786,8 @@ void begin() {
   server.on("/api/debug/touchviz", HTTP_POST, handleDebugTouchViz);
   server.on("/api/update", HTTP_POST, handleUploadDone, handleUploadData);
   server.onNotFound(handleNotFound);
+  const char* headers[] = {kCsrfHeader};
+  server.collectHeaders(headers, 1);
   server.begin();
   log_i("web UI on port 80");
 }

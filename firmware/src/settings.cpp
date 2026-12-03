@@ -182,10 +182,14 @@ bool Settings::save() {
   const size_t n = serializeJsonPretty(doc, f);
   f.close();
   if (n == 0) return false;
-  LittleFS.remove(kOwnFile);
+  // LittleFS replaces the target atomically. Only if that fails, fall back
+  // to remove + rename (which has a short window without a settings file).
   if (!LittleFS.rename(tmp, kOwnFile)) {
-    log_e("rename to %s failed", kOwnFile);
-    return false;
+    LittleFS.remove(kOwnFile);
+    if (!LittleFS.rename(tmp, kOwnFile)) {
+      log_e("rename to %s failed", kOwnFile);
+      return false;
+    }
   }
   log_i("settings saved");
   return true;
