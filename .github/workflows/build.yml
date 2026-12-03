@@ -1,0 +1,56 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: write  # only used by the release step on tags
+
+jobs:
+  firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ hashFiles('firmware/platformio.ini') }}
+
+      - name: Install PlatformIO
+        run: pip install platformio
+
+      # No secrets.ini here, so the build has espota OTA disabled. Updates
+      # through the web UI work regardless.
+      - name: Build
+        run: pio run -d firmware -e nextube
+
+      - name: Collect binary
+        run: |
+          version=$(sed -n 's/.*FW_VERSION "\(.*\)".*/\1/p' firmware/src/version.h)
+          mkdir dist
+          cp firmware/.pio/build/nextube/firmware.bin "dist/nextube-oss-${version}.bin"
+          cp tools/nextube_slot.py dist/
+          (cd dist && sha256sum *.bin > SHA256SUMS)
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware
+          path: dist/
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" dist/* \
+            --title "${GITHUB_REF_NAME}" \
+            --notes "Install and update instructions: see the README. Check the download with \`sha256sum -c SHA256SUMS\`."
