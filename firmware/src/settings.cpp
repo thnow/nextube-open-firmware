@@ -1,3 +1,4 @@
+#include "jsonutil.h"
 #include "settings.h"
 
 #include <ArduinoJson.h>
@@ -168,8 +169,8 @@ bool Settings::save() {
   doc["night"]["end"] = fmtHhMm(nightEnd);
   doc["night"]["brightness"] = nightBrightness;
   doc["night"]["leds_off"] = nightLedsOff;
-  doc["climate"]["temp_offset"] = serialized(String(tempOffset, 1));
-  doc["climate"]["hum_offset"] = serialized(String(humOffset, 1));
+  doc["climate"]["temp_offset"] = jnum(tempOffset, 1);
+  doc["climate"]["hum_offset"] = jnum(humOffset, 1);
   doc["climate"]["fahrenheit"] = fahrenheit;
   doc["climate"]["show"] = climateShow;
   doc["climate"]["every"] = climateEvery;

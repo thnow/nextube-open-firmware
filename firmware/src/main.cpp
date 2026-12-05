@@ -256,8 +256,27 @@ static void handleTouch(const touch::Press& p) {
   }
 }
 
+// While timekeeping waits for a second boundary (RTC maintenance, a few
+// seconds every 6 h), keep the clock digits running.
+static bool clockOnScreen = false;
+static void idleTick() {
+  static time_t last = 0;
+  const time_t n = time(nullptr);
+  if (clockOnScreen && n != last) {
+    last = n;
+    drawClock();
+  }
+}
+
+// Microseconds into the current second.
+static int32_t usInSecond() {
+  timeval tv;
+  gettimeofday(&tv, nullptr);
+  return tv.tv_usec;
+}
+
 void loop() {
-  timekeeping::loop();
+  timekeeping::loop(idleTick);
   net::loop();
   ota::loop();
   web::loop();
@@ -273,6 +292,7 @@ void loop() {
 
   static bool setupShown = false;
   const bool screenChanged = net::takeScreenDirty();
+  clockOnScreen = false;
   if (net::showSetupScreen()) {
     if (!setupShown || screenChanged) drawSetupScreen();
     setupShown = true;
@@ -288,6 +308,13 @@ void loop() {
   // Every climateEvery seconds, show temperature/humidity for climateDuration
   // seconds (phase-shifted by half a period, so not at the minute change).
   static bool climateOn = false;
+  // Change the digits right on the second: if the boundary is a few ms away,
+  // wait for it here instead of drawing up to one loop pass (or a frame) late.
+  if (timekeeping::valid() && usInSecond() > 985000) {
+    const time_t s = time(nullptr);
+    while (time(nullptr) == s) {
+    }
+  }
   const time_t now = time(nullptr);
   const bool wantClimate = settings.climateShow && climate::valid() && timekeeping::valid() &&
                            (now + settings.climateEvery / 2) % settings.climateEvery < settings.climateDuration;
@@ -308,6 +335,7 @@ void loop() {
     invalidate();
   }
 
+  clockOnScreen = timekeeping::valid();
   static time_t lastDrawn = 0;
   if (timekeeping::valid() && now != lastDrawn) {
     lastDrawn = now;
@@ -320,7 +348,8 @@ void loop() {
     }
     struct tm lt;
     localtime_r(&now, &lt);
-    funpanel::loop(5, lt, power::level() == 0);
+    // no animation frame (~15 ms) right before a second boundary
+    if (usInSecond() < 970000) funpanel::loop(5, lt, power::level() == 0);
   }
   delay(5);
 }

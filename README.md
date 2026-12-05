@@ -23,6 +23,8 @@ It installs **next to** the stock firmware, so you can switch back (see
 
 - *The Nextube shows the wrong time / is one hour off after the clock change
   (DST, summer time, winter time).* Time zones with DST rules, NTP with checks.
+- *The Nextube is a few seconds off / drifts.* Own NTP client with round-trip
+  compensation and drift correction; typically within a few milliseconds.
 - *Nextube Studio doesn't work, or there is no app for Linux.* Setup, themes
   and updates in the browser; install from any OS with Python.
 - *The Nextube has to move to a new Wi-Fi network.* Setup network with a QR
@@ -39,6 +41,7 @@ It installs **next to** the stock firmware, so you can switch back (see
 - [Installation](#installation)
 - [First setup](#first-setup)
 - [Web UI](#web-ui)
+- [Time accuracy](#time-accuracy)
 - [Clock face and fun panel](#clock-face-and-fun-panel)
 - [Touch pads, LEDs and night mode](#touch-pads-leds-and-night-mode)
 - [Temperature and humidity](#temperature-and-humidity)
@@ -60,9 +63,10 @@ are in [docs/hardware-and-stock-firmware.md](docs/hardware-and-stock-firmware.md
 
 ## Features
 
-- **Correct time:** ESP-IDF SNTP with validated replies, two servers, hourly
-  resync. Time zones are POSIX TZ strings, so daylight saving time switches by
-  itself. The RTC keeps UTC.
+- **Accurate time:** own NTP client that compensates the network delay,
+  smooths small corrections instead of jumping, learns the clock's drift and
+  sets the RTC to the true second. Time zones are POSIX TZ strings, so daylight
+  saving time switches by itself. See [Time accuracy](#time-accuracy).
 - **All stock themes**, theme switching by touch, 12/24 h, brightness
 - **Two clock faces:** `HH MM SS`, or `HH : MM` with a blinking colon and a
   sixth panel with little animations and friendly messages
@@ -189,7 +193,7 @@ Open `http://nextube.local/`, user name `admin`.
 
 | Section | |
 |---|---|
-| Status | time, NTP, Wi-Fi, firmware version and slot, uptime, sensor, MQTT |
+| Status | time, NTP offset and round trip, NTP server, clock drift, RTC, Wi-Fi, firmware version and slot, uptime, sensor, MQTT |
 | Clock | theme, 12/24 h, brightness (live preview) |
 | Clock face | layout, colon, fun panel, own messages, special days, send a message |
 | Custom themes | editor with preview, list, use, delete |
@@ -201,6 +205,38 @@ Open `http://nextube.local/`, user name `admin`.
 | Wi-Fi | scan and connect |
 | Firmware update | upload a `firmware.bin` |
 | Device | admin password, restart |
+
+---
+
+## Time accuracy
+
+The displays change on the second, typically within a few milliseconds of
+true time (on a normal home network). How:
+
+- **NTP done properly.** The firmware has its own NTP client instead of the
+  ESP-IDF one, which ignores the network delay. Each poll sends four requests
+  and uses the one with the shortest round trip; the offset is calculated from
+  all four timestamps like `ntpd` does. Replies are checked strictly (origin
+  timestamp, mode, stratum, leap indicator, Kiss-o'-Death), and the second
+  server is used when the first fails.
+- **No jumps.** Offsets below 128 ms are slewed (the clock runs slightly faster
+  or slower until it is right); only larger ones, and the first sync after
+  boot, set the time directly.
+- **Drift correction.** The ESP32's crystal is off by some ppm. The firmware
+  learns this error, corrects it continuously and keeps it across restarts.
+  The poll interval grows from 64 s to 1024 s once the clock is stable.
+- **RTC on the second.** The battery-backed RTC (PCF8563) only counts whole
+  seconds. It is set after the first sync and every 6 hours, with its clock
+  released so that it ticks on the true second boundary (the firmware measures
+  and learns the exact moment). At boot the time is taken on the RTC's tick,
+  so it is right to a few ms even without Wi-Fi. Before each write it
+  measures how far the RTC drifted.
+- **Wi-Fi power saving is off**, as it delays packets and would spoil the
+  measurement.
+
+The Status section shows the last offset and round trip, the server, the
+learned drift and the RTC's error. A nearby server (your router, or a
+regional `pool.ntp.org` zone such as `de.pool.ntp.org`) gives the best results.
 
 ---
 
@@ -481,7 +517,7 @@ JSON in and out (`Content-Type: application/json`), HTTP Basic auth with user
 
 | Method | Path | |
 |---|---|---|
-| GET | `/api/status` | time, Wi-Fi, setup network, version, slot, uptime, `climate` (corrected and raw values), `mqtt` (`connected`, `error`, `topic`), `fun` (`text` on the panel now, `message`) |
+| GET | `/api/status` | time (`ntp`: `server`, `ip`, `stratum`, `offset_ms`, `delay_ms`, `ppm`, `poll_s`, `last_sync_s_ago`, `steps`, `error`; `rtc`: `present`, `error_ms`, `ppm`, `tick_ms`), Wi-Fi, setup network, version, slot, uptime, `climate` (corrected and raw values), `mqtt` (`connected`, `error`, `topic`), `fun` (`text` on the panel now, `message`) |
 | GET | `/api/settings` | `theme` (+ `themes`), `hour24`, `brightness`, `tz`, `tz_name`, `ntp`, `leds` (`mode`, `brightness`, `colors` as `#rrggbb`), `night` (`enabled`, `start`, `end` as `HH:MM`, `brightness`, `leds_off`), `climate` (`temp_offset`, `hum_offset`, `fahrenheit`, `show`, `every`, `duration`), `layout` (`mode` `hhmmss`/`hhmm`, `colon_blink`, `panel6` `fun`/`text`/`off`, `colors` `theme`/`own`, `lang` `en`/`de`, `every` (minutes), `messages`, `dates`), `mqtt` (`enabled`, `host`, `port`, `user`, `password_set`, `base`, `discovery`) |
 | POST | `/api/settings` | any subset of the above (`mqtt.password` is write only); `"save": false` applies without saving. All or nothing: if any field is invalid, nothing changes. |
 | GET | `/api/wifi/scan` | `{"scanning":true}` while a scan runs, then `{"networks":[…]}` |
@@ -607,6 +643,7 @@ when a tag `v*` is pushed, without `secrets.ini`. Don't publish a
 - [x] MQTT with Home Assistant discovery
 - [x] Custom themes in the browser
 - [x] `HH : MM` clock face with a fun panel and messages
+- [x] Millisecond time: own NTP client, drift correction, RTC on the second
 - [ ] Weather
 - [ ] Optional HTTPS
 

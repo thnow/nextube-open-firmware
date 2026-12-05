@@ -1,3 +1,4 @@
+#include "jsonutil.h"
 #include "mqtt.h"
 
 #include <ArduinoJson.h>
@@ -155,8 +156,8 @@ void publishDiscovery() {
 void publishState() {
   JsonDocument d;
   if (climate::valid()) {
-    d["temperature"] = serialized(String(climate::temperature(), 1));
-    d["humidity"] = serialized(String(climate::humidity(), 1));
+    d["temperature"] = jnum(climate::temperature(), 1);
+    d["humidity"] = jnum(climate::humidity(), 1);
   }
   d["brightness"] = settings.brightness;
   d["theme"] = settings.theme;

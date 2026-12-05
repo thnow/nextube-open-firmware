@@ -27,6 +27,9 @@ ul.nets li:hover{background:#2a2a2a}.hidden{display:none}small{color:var(--mut)}
 </style></head><body><main>
 <h1><span>Nextube</span> open firmware</h1>
 
+<div id="authBanner" class="banner hidden"><b>Not logged in.</b> The login was cancelled or the password was wrong.
+<a href="/">Reload the page</a> and log in as <b>admin</b>. (If the browser does not ask again, close the tab or clear its saved login for this site.)</div>
+<div id="errBanner" class="banner hidden"><b>No status from the device:</b> <span id="errText"></span>. Retrying…</div>
 <div id="setupBanner" class="banner hidden"><b>Setup mode.</b> You are connected through the Nextube's own Wi-Fi.
 Set an admin password and choose your Wi-Fi network below.</div>
 
@@ -172,8 +175,9 @@ const show=(el,on)=>el.classList.toggle('hidden',!on);
 const msg=(id,t,cls)=>{const e=$(id);e.textContent=t||'';e.className='msg '+(cls||'')};
 async function api(path,body){
   const o=body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-Nextube':'1'},body:JSON.stringify(body)};
-  const r=await fetch(path,o);let j={};try{j=await r.json()}catch(e){}
-  if(!r.ok){const e=new Error(j.error||('HTTP '+r.status));e.status=r.status;throw e}
+  const r=await fetch(path,o);const t=await r.text();let j=null,pe='';try{j=JSON.parse(t)}catch(e){pe=e.message}
+  if(!r.ok){const e=new Error((j&&j.error)||('HTTP '+r.status));e.status=r.status;throw e}
+  if(!j||typeof j!=='object')throw new Error(`invalid response from ${path} (${pe}; ${t.length} bytes: ${t.slice(0,300)})`);
   return j;
 }
 // IANA zone -> POSIX TZ (subset; anything else via "Custom").
@@ -208,16 +212,29 @@ function fillTz(){
 }
 function renderStatus(){
   const s=ST,w=s.wifi||{};
-  const rows=[['Time',s.time&&s.time.local||'not set yet'],['NTP',s.time&&s.time.ntp_synced?'synchronised':'not yet'],
+  const rows=[['Time',s.time&&s.time.local||'not set yet'],['NTP',ntpText(s.time)],
    ['Wi-Fi',w.connected?`${w.ssid||''} (${w.rssi} dBm)`:(w.configured?'not connected':'not configured')],
    ['IP',w.ip||'-'],['Firmware',`${s.version} (${s.build})`],['Slot',s.slot],
    ['Uptime',Math.floor(s.uptime_s/3600)+' h '+Math.floor(s.uptime_s/60)%60+' min']];
+  rows.splice(2,0,...timeRows(s.time));
   if(s.ap&&s.ap.active)rows.push(['Setup Wi-Fi',s.ap.ssid]);
   if(s.climate){$('#clNow').textContent=fmtT(+s.climate.temperature)+' · '+s.climate.humidity+' %';$('#clRaw').textContent=s.climate.raw_temperature+' °C · '+s.climate.raw_humidity+' %';rows.splice(1,0,['Climate',fmtT(+s.climate.temperature)+' · '+s.climate.humidity+' %'])}
   if(s.mqtt){$('#mqState').textContent=!s.mqtt.enabled?'disabled':s.mqtt.connected?'connected · '+s.mqtt.topic:(s.mqtt.error||'connecting…')}
   if(s.fun)$('#funNow').textContent=s.fun.text||'-';
   if(s.displays_off)rows.push(['Displays','off (touch a pad)']);else if(s.night_active)rows.push(['Night mode','active']);
   $('#status').innerHTML=rows.map(r=>`<div>${r[0]}</div><div>${String(r[1]).replace(/</g,'&lt;')}</div>`).join('');
+}
+function ntpText(t){
+  if(!t||!t.ntp_synced)return t&&t.ntp&&t.ntp.error?'not yet ('+t.ntp.error+')':'not yet';
+  const n=t.ntp,ago=n.last_sync_s_ago<0?'':` · ${n.last_sync_s_ago<120?n.last_sync_s_ago+' s':Math.round(n.last_sync_s_ago/60)+' min'} ago`;
+  return `offset ${+n.offset_ms>=0?'+':''}${n.offset_ms} ms · round trip ${n.delay_ms} ms${ago}`;
+}
+function timeRows(t){
+  const r=[];if(!t||!t.ntp)return r;const n=t.ntp;
+  if(n.server)r.push(['NTP server',`${n.server} (${n.ip}, stratum ${n.stratum}) · every ${n.poll_s} s`]);
+  r.push(['Clock drift',`${+n.ppm>=0?'+':''}${n.ppm} ppm (corrected)`]);
+  const c=t.rtc;if(c&&c.error_ms!==undefined)r.push(['RTC',`was ${+c.error_ms>=0?'+':''}${c.error_ms} ms off`+(+c.ppm?` (${+c.ppm>=0?'+':''}${c.ppm} ppm)`:'')+` · ticks ${+c.tick_ms>=0?'+':''}${c.tick_ms} ms from the second`]);
+  return r;
 }
 const fmtT=c=>S.climate&&S.climate.fahrenheit?(c*9/5+32).toFixed(1)+' °F':c.toFixed(1)+' °C';
 async function loadStatus(){ST=await api('/api/status');renderStatus();return ST}
@@ -242,9 +259,14 @@ async function loadSettings(){
 async function setLeds(l,save){try{const r=await api('/api/settings',{leds:l,save:save});S.leds=r.leds;if(save)msg('#ledMsg','Saved.','ok')}catch(e){msg('#ledMsg','Error: '+e.message,'err')}}
 let colT;function sendColors(){clearTimeout(colT);colT=setTimeout(()=>setLeds({colors:[...document.querySelectorAll('#ledColors input')].map(e=>e.value)},true),250)}
 async function init(){
-  try{await loadStatus()}catch(e){msg('#pwMsg','Cannot reach the device: '+e.message,'err');show($('#pwCard'),true);return}
+  // Errors never lead to the password card (that looked like "change your
+  // password" and could loop): show them and retry.
+  try{await loadStatus()}catch(e){
+    if(e.status===401){show($('#authBanner'),true);return}
+    $('#errText').textContent=e.message;show($('#errBanner'),true);setTimeout(init,3000);return}
+  show($('#errBanner'),false);
   show($('#setupBanner'),ST.setup_client);
-  if(!ST.has_password){
+  if(ST.has_password===false){
     show($('#pwCard'),true);$('#pwTitle').textContent='Set an admin password';
     if(!ST.setup_client)return;  // LAN + no password: only allow setting it
   }

@@ -1,3 +1,4 @@
+#include "jsonutil.h"
 #include "web.h"
 
 #include <ArduinoJson.h>
@@ -206,6 +207,27 @@ void handleStatus() {
   doc["time"]["local"] = timekeeping::valid() ? buf : "";
   doc["time"]["epoch"] = (uint32_t)now;
   doc["time"]["ntp_synced"] = timekeeping::ntpSynced();
+  {
+    const timekeeping::Status ts = timekeeping::status();
+    JsonObject n = doc["time"]["ntp"].to<JsonObject>();
+    n["server"] = ts.server;
+    n["ip"] = ts.ip;
+    n["stratum"] = ts.stratum;
+    n["offset_ms"] = jnum(ts.offsetUs / 1000.0, 3);
+    n["delay_ms"] = jnum(ts.delayUs / 1000.0, 3);
+    n["ppm"] = jnum(ts.ppm, 2);
+    n["poll_s"] = ts.pollS;
+    n["last_sync_s_ago"] = ts.lastSync ? (int32_t)(now - ts.lastSync) : -1;
+    n["steps"] = ts.steps;
+    n["error"] = ts.lastError;
+    JsonObject r = doc["time"]["rtc"].to<JsonObject>();
+    r["present"] = ts.rtcOk;
+    if (ts.rtcMeasured) {
+      r["error_ms"] = jnum(ts.rtcErrorMs, 1);
+      r["ppm"] = jnum(ts.rtcPpm, 2);
+      r["tick_ms"] = jnum(ts.rtcAlignUs / 1000.0, 2);
+    }
+  }
 
   JsonObject w = doc["wifi"].to<JsonObject>();
   w["configured"] = settings.ssid.length() > 0;
@@ -216,10 +238,10 @@ void handleStatus() {
     w["rssi"] = WiFi.RSSI();
   }
   if (climate::valid()) {
-    doc["climate"]["temperature"] = serialized(String(climate::temperature(), 1));
-    doc["climate"]["humidity"] = serialized(String(climate::humidity(), 1));
-    doc["climate"]["raw_temperature"] = serialized(String(climate::rawTemperature(), 2));
-    doc["climate"]["raw_humidity"] = serialized(String(climate::rawHumidity(), 1));
+    doc["climate"]["temperature"] = jnum(climate::temperature(), 1);
+    doc["climate"]["humidity"] = jnum(climate::humidity(), 1);
+    doc["climate"]["raw_temperature"] = jnum(climate::rawTemperature(), 2);
+    doc["climate"]["raw_humidity"] = jnum(climate::rawHumidity(), 1);
   }
   doc["night_active"] = power::nightActive();
   doc["mqtt"]["enabled"] = settings.mqttEnabled;
@@ -254,8 +276,8 @@ void fillSettings(JsonDocument& doc) {
     l["colors"].add(hex);
   }
   JsonObject cl = doc["climate"].to<JsonObject>();
-  cl["temp_offset"] = serialized(String(settings.tempOffset, 1));
-  cl["hum_offset"] = serialized(String(settings.humOffset, 1));
+  cl["temp_offset"] = jnum(settings.tempOffset, 1);
+  cl["hum_offset"] = jnum(settings.humOffset, 1);
   cl["fahrenheit"] = settings.fahrenheit;
   cl["show"] = settings.climateShow;
   cl["every"] = settings.climateEvery;

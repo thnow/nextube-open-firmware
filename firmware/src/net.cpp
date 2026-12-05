@@ -98,6 +98,9 @@ void begin(const char* hostname) {
   host = hostname;
   WiFi.persistent(false);  // credentials live in /oss/settings.json, not NVS
   WiFi.mode(WIFI_STA);
+  // No modem sleep: it holds incoming packets until the next beacon, which
+  // spoils NTP timing (and slows the web UI). The clock runs on mains power.
+  WiFi.setSleep(false);
   WiFi.setHostname(hostname);
   lastStaOkMs = millis();
 #ifdef NEXTUBE_FORCE_SETUP
